@@ -7,6 +7,7 @@
       <span class="mslogo" aria-hidden="true"><i></i><i></i><i></i><i></i></span> Sign in with Microsoft
     </a>
     <p class="muted small center">Use your organization account. Access is granted through Entra ID.</p>
+    <p class="center small"><a href="/login/local?next={{ next|urlencode }}">Break-glass sign-in</a></p>
   {% endif %}
   {% if show_local %}
     {% if breakglass %}<div class="flash warn">Break-glass sign-in, for emergencies only (e.g., an Entra ID outage). Every use is recorded in the audit log.</div>{% endif %}
