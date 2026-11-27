@@ -8,7 +8,7 @@ services:
     restart: unless-stopped
     env_file: stack.env # Portainer writes the stack's environment variables here
     ports:
-      - "8080:8080" # use "127.0.0.1:8080:8080" if the reverse proxy is on this host
+      - "8081:8080" # use "127.0.0.1:8080:8080" if the reverse proxy is on this host
     volumes:
       - asset-data:/data
     read_only: true
