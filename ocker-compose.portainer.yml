@@ -1,0 +1,23 @@
+services:
+  asset-tracker:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: gsh/asset-tracker:latest
+    container_name: asset-tracker
+    restart: unless-stopped
+    env_file: stack.env # Portainer writes the stack's environment variables here
+    ports:
+      - "8080:8080" # use "127.0.0.1:8080:8080" if the reverse proxy is on this host
+    volumes:
+      - asset-data:/data
+    read_only: true
+    tmpfs:
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+ 
+volumes:
+    asset-data:
