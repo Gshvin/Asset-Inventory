@@ -1,0 +1,79 @@
+{% extends "base.html" %}
+{% block content %}
+<div class="pagehead"><h1>Import / Export</h1></div>
+
+<section class="card cutover {{ 'done' if locked else '' }}">
+  <h2>Cutover status</h2>
+  <ol class="steps">
+    <li class="{{ 'done' if runs else 'now' }}"><b>1. Initial import</b> — load Workstation Inventory.xlsx (Active, Stock, Frequent Buys).</li>
+    <li class="{{ 'done' if locked else ('now' if runs else '') }}"><b>2. Review &amp; finalize</b> — check Data Quality, then finalize. Spreadsheet imports are locked and the app becomes the system of record.</li>
+    <li class="{{ 'now' if locked else '' }}"><b>3. Retire the sheet</b> — make the SharePoint file read-only (or move it to an archive folder) and point the team and Service Desk to this app.</li>
+  </ol>
+  {% if locked %}
+    <p class="ok">✔ The app is the system of record. Finalized {{ locked_info or '' }}.</p>
+  {% elif runs and user.role == 'admin' %}
+    <form method="post" action="/data/lock" data-confirm="Finalize cutover? Spreadsheet imports will be locked and all changes must be made in the app.">
+      <input type="hidden" name="csrf" value="{{ csrf }}"><button class="btn">Finalize cutover &amp; lock imports</button>
+    </form>
+  {% endif %}
+</section>
+
+<div class="grid2">
+<section class="card">
+  <h2>Import Workstation Inventory.xlsx</h2>
+  {% if locked %}
+    <p class="muted">Imports are locked because the app is now the system of record. Re-importing would overwrite changes made in the app.</p>
+    {% if user.role == 'admin' %}
+    <details><summary class="small">Unlock imports (admin, audited)</summary>
+      <form method="post" action="/data/unlock" class="form compact" data-confirm="Unlock spreadsheet imports? This is recorded in the audit log.">
+        <input type="hidden" name="csrf" value="{{ csrf }}">
+        <label>Reason <input name="reason" required minlength="5" placeholder="Why imports need to be re-enabled"></label>
+        <button class="btn warn small">Unlock imports</button>
+      </form></details>
+    {% endif %}
+  {% elif user.role == 'admin' %}
+    <p class="muted small">Reads the <b>Active</b>, <b>Stock</b>, and <b>Frequent Buys</b> tabs. Workstations and Frequent Buys are <b>replaced</b>. Stock counts are matched by device name. The database is backed up automatically first.</p>
+    {% if runs and edits_since %}<div class="flash warn">{{ edits_since }} change(s) have been made in the app since the last import. Re-importing workstations will overwrite them.</div>{% endif %}
+    <form method="post" action="/data/import" enctype="multipart/form-data" class="form">
+      <input type="hidden" name="csrf" value="{{ csrf }}">
+      <input type="file" name="file" accept=".xlsx" required aria-label="Workbook">
+      <div class="checks">
+        <label><input type="checkbox" name="do_workstations" checked> Workstations (Active tab)</label>
+        <label><input type="checkbox" name="do_stock" checked> Stock counts</label>
+        <label><input type="checkbox" name="do_buys" checked> Frequent Buys</label>
+      </div>
+      {% if runs %}<label>Type <b>REPLACE</b> to overwrite existing workstations <input name="confirm" autocomplete="off"></label>{% endif %}
+      <button class="btn">Import</button>
+    </form>
+  {% else %}<p class="muted">Only admins can import.</p>{% endif %}
+</section>
+
+<section class="card">
+  <h2>Export</h2>
+  <p><a class="btn ghost" href="/export/inventory.xlsx">Full workbook (.xlsx)</a> <span class="muted small">Active + Stock + Frequent Buys, using the sheet's column layout.</span></p>
+  <p><a class="btn ghost" href="/export/inventory.xlsx?status=all">Workbook including retired</a></p>
+  <p><a class="btn ghost" href="/export/workstations.csv">Active workstations (.csv)</a></p>
+  {% if user.role == 'admin' %}<p><a class="btn ghost" href="/export/audit.csv">Full audit log (.csv)</a></p>{% endif %}
+  <h3>Links for Service Desk / SWSD</h3>
+  <p class="small">Open a device: <code>/lookup?q=&lt;hostname or tag&gt;</code><br>
+     JSON (Bearer API token): <code>/api/lookup?hostname=…</code>, <code>/api/workstations?q=…</code>, <code>/api/stock</code></p>
+  {% if user.role == 'admin' %}
+  <form method="post" action="/data/backup"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="btn ghost small">Take database backup now</button></form>
+  {% endif %}
+</section>
+</div>
+
+<section class="card">
+  <h2>Import history</h2>
+  <table class="tight">
+    <thead><tr><th>When</th><th>Who</th><th>File</th><th>Result</th><th>Warnings</th></tr></thead>
+    <tbody>{% for r in runs %}{% set s = r.summary_obj %}
+      <tr><td class="nowrap">{{ r.ts }}</td><td>{{ r.username }}</td><td>{{ r.filename }}</td>
+        <td class="small">{% if s.workstations_imported is defined %}{{ s.workstations_imported }} workstations (replaced {{ s.workstations_replaced }}){% endif %}
+          {% if s.stock_added is defined %}· stock +{{ s.stock_added }}/~{{ s.stock_updated }}{% endif %}
+          {% if s.frequent_buys_imported is defined %}· {{ s.frequent_buys_imported }} buys{% endif %}</td>
+        <td class="small">{% if s.warnings %}<details><summary>{{ s.warnings|length }}</summary><ul>{% for w in s.warnings %}<li>{{ w }}</li>{% endfor %}</ul></details>{% else %}0{% endif %}</td></tr>
+    {% else %}<tr><td colspan="5" class="muted">No imports yet.</td></tr>{% endfor %}</tbody>
+  </table>
+</section>
+{% endblock %}

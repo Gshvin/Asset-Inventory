@@ -1,0 +1,9 @@
+{% extends "base.html" %}
+{% block content %}
+<section class="login card center">
+  <div class="brand big"><span class="logo">▣</span><div><strong>{{ app_title }}</strong><small>{{ org_name }}</small></div></div>
+  <p>You've been signed out of the Asset Tracker.</p>
+  {% if sso %}<p class="muted small">Your Microsoft account session is still active. On a shared computer, also sign out of Microsoft 365 or close the browser.</p>{% endif %}
+  <a class="btn" href="/login">Sign in again</a>
+</section>
+{% endblock %}

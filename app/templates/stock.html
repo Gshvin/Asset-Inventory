@@ -1,0 +1,75 @@
+{% extends "base.html" %}
+{% set can_edit = user.role in ('editor','admin') %}
+{% block content %}
+<div class="pagehead"><h1>Stock</h1>
+  <div class="chips">{% for g, n in totals.items() %}<span class="chip"><b>{{ n }}</b> {{ g }}</span>{% endfor %}</div></div>
+<section class="card">
+  <div class="tablewrap">
+  <table class="data stock">
+    <thead><tr><th>Device</th><th>Group</th><th class="num">Available</th><th class="num">Reorder at &lt;</th><th>Status</th>{% if can_edit %}<th>Adjust</th><th></th>{% endif %}</tr></thead>
+    <tbody>
+    {% set ns = namespace(cat='') %}
+    {% for s in items %}
+      {% if s.category != ns.cat %}{% set ns.cat = s.category %}<tr class="section"><td colspan="7">{{ 'In-stock items' if s.category == 'Stock' else 'Non-stock items' }}</td></tr>{% endif %}
+      {% set is_low = s.category == 'Stock' and s.available < s.threshold %}
+      {% set is_warn = s.category == 'Stock' and not is_low and s.available < s.threshold * 2 %}
+      <tr class="{{ 'low' if is_low else ('warnrow' if is_warn) }}">
+        <td>{{ s.device }}</td><td>{{ s.item_group or '' }}</td><td class="num big">{{ s.available }}</td>
+        <td class="num">{{ s.threshold if s.category == 'Stock' else '—' }}</td>
+        <td>{% if is_low %}<span class="badge high">Reorder</span>{% elif is_warn %}<span class="badge medium">Getting low</span>{% elif s.category == 'Stock' %}<span class="badge ok">OK</span>{% endif %}</td>
+        {% if can_edit %}
+        <td><form method="post" action="/stock/{{ s.id }}/adjust" class="adjust">
+            <input type="hidden" name="csrf" value="{{ csrf }}">
+            <input type="number" name="qty" value="1" min="0" aria-label="Quantity">
+            <select name="mode" aria-label="Adjustment type"><option value="remove">− Issue</option><option value="add">+ Receive</option><option value="set">= Recount</option></select>
+            <input name="ticket" placeholder="Ticket #" class="mono short" aria-label="Ticket">
+            <input name="reason" placeholder="Reason / note" aria-label="Reason">
+            <button class="btn small">Apply</button></form></td>
+        <td><button type="button" class="link small" data-toggle="edit-{{ s.id }}">Edit</button></td>
+        {% endif %}
+      </tr>
+      {% if can_edit %}
+      <tr id="edit-{{ s.id }}" class="hidden editrow"><td colspan="7">
+        <form method="post" action="/stock/save" class="inlineform">
+          <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="id" value="{{ s.id }}">
+          <label>Name <input name="device" value="{{ s.device }}" required></label>
+          <label>Group <select name="item_group">{% for g in groups %}<option {{ 'selected' if s.item_group == g }}>{{ g }}</option>{% endfor %}</select></label>
+          <label>Category <select name="category"><option {{ 'selected' if s.category == 'Stock' }}>Stock</option><option {{ 'selected' if s.category == 'Non-stock' }}>Non-stock</option></select></label>
+          <label>Reorder below <input type="number" name="threshold" min="0" value="{{ s.threshold }}" class="short"></label>
+          <button class="btn small">Save</button>
+        </form>
+        {% if user.role == 'admin' %}<form method="post" action="/stock/{{ s.id }}/delete" class="inline" data-confirm="Delete {{ s.device }}?">
+          <input type="hidden" name="csrf" value="{{ csrf }}"><button class="btn danger small">Delete item</button></form>{% endif %}
+      </td></tr>
+      {% endif %}
+    {% else %}<tr><td colspan="7" class="muted center">No stock items yet — import the sheet or add one below.</td></tr>{% endfor %}
+    </tbody>
+  </table>
+  </div>
+</section>
+<div class="grid2">
+{% if can_edit %}
+<section class="card">
+  <h2>Add stock item</h2>
+  <form method="post" action="/stock/save" class="form">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <div class="row2"><label>Device <input name="device" required></label><label>Starting count <input type="number" name="available" min="0" value="0"></label></div>
+    <div class="row2"><label>Group <select name="item_group">{% for g in groups %}<option>{{ g }}</option>{% endfor %}</select></label>
+      <label>Category <select name="category"><option>Stock</option><option>Non-stock</option></select></label></div>
+    <label>Reorder below <input type="number" name="threshold" min="0" value="5"></label>
+    <button class="btn">Add item</button>
+  </form>
+</section>
+{% endif %}
+<section class="card">
+  <h2>Recent stock movements</h2>
+  <table class="tight">
+    <thead><tr><th>When</th><th>Who</th><th>Device</th><th class="num">Δ</th><th class="num">New</th><th>Reason</th><th>Ticket</th></tr></thead>
+    <tbody>{% for l in logs %}<tr><td class="nowrap muted">{{ l.ts }}</td><td title="{{ l.username }}">{{ l.display_name or l.username }}</td><td>{{ l.device }}</td>
+      <td class="num {{ 'neg' if l.delta < 0 else 'pos' }}">{{ '%+d'|format(l.delta) }}</td><td class="num">{{ l.new_qty }}</td>
+      <td>{{ l.reason or '' }}</td><td class="mono">{{ l.ticket or '' }}</td></tr>
+    {% else %}<tr><td colspan="7" class="muted">No movements yet.</td></tr>{% endfor %}</tbody>
+  </table>
+</section>
+</div>
+{% endblock %}

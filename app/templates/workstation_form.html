@@ -1,0 +1,91 @@
+{% extends "base.html" %}
+{% set can_edit = user.role in ('editor','admin') %}
+{% block content %}
+<div class="pagehead">
+  <h1>{% if ws.id %}<span class="mono">{{ ws.hostname or '(no hostname)' }}</span>
+      {% if ws.status == 'Retired' %}<span class="badge muted">Retired {{ ws.retired_date or '' }}</span>{% else %}<span class="badge ok">Active</span>{% endif %}
+      {% else %}Add workstation{% endif %}</h1>
+  <a class="btn ghost" href="/workstations">← Back to list</a>
+</div>
+{% if ws.status == 'Retired' and ws.retired_reason %}<div class="flash warn">Retired: {{ ws.retired_reason }}</div>{% endif %}
+<div class="grid2 wide-left">
+<section class="card">
+  <form method="post" action="{{ '/workstations/' ~ ws.id if ws.id else '/workstations/new' }}" class="form">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <fieldset {{ 'disabled' if not can_edit }}>
+    <div class="row2">
+      <label>Hostname <input name="hostname" value="{{ ws.hostname or '' }}" class="mono" placeholder="GSH#########" required></label>
+      <label>Tag Number <input name="tag_number" value="{{ ws.tag_number or '' }}" class="mono"></label>
+    </div>
+    <div class="row2">
+      <label>Ownership <select name="ownership"><option value="">—</option>
+          {% for o in ['Individual','Shared'] %}<option {{ 'selected' if ws.ownership == o }}>{{ o }}</option>{% endfor %}</select></label>
+      <label>Owner (name or username) <input name="owner" value="{{ ws.owner or '' }}"></label>
+    </div>
+    <div class="row2">
+      <label>Department <input name="department" value="{{ ws.department or '' }}" list="deptlist"></label>
+      <label>Location <input name="location" value="{{ ws.location or '' }}"></label>
+    </div>
+    <datalist id="deptlist">{% for k, label in depts %}<option value="{{ label }}">{% endfor %}</datalist>
+    <div class="row2">
+      <label>Created Date <input type="date" name="created_date" value="{{ ws.created_date or '' }}"></label>
+      <label>Last Modified Date <input type="date" name="modified_date" value="{{ ws.modified_date or '' }}" {{ 'readonly' if ws.id }}>
+        {% if ws.id %}<small class="muted">Set automatically when you save.</small>{% endif %}</label>
+    </div>
+    <div class="row2">
+      <label>Ticket Number <input name="ticket_number" value="{{ ws.ticket_number or '' }}" class="mono"></label>
+      {% if not ws.id %}<label>Replaces hostname <small class="muted">(optional — retires the old active record)</small>
+        <input name="replaces_hostname" class="mono" placeholder="GSH#########"></label>{% endif %}
+    </div>
+    <label>Notes <textarea name="notes" rows="3">{{ ws.notes or '' }}</textarea></label>
+    {% if can_edit %}<button class="btn">{{ 'Save changes' if ws.id else 'Add workstation' }}</button>{% endif %}
+    </fieldset>
+  </form>
+</section>
+{% if ws.id %}
+<aside>
+  {% if can_edit %}
+  <section class="card">
+    {% if ws.status == 'Active' %}
+    <h2>Retire / dispose</h2>
+    <form method="post" action="/workstations/{{ ws.id }}/retire" class="form" data-confirm="Mark this workstation as retired/disposed?">
+      <input type="hidden" name="csrf" value="{{ csrf }}">
+      <label>Date <input type="date" name="retired_date"></label>
+      <label>Reason <input name="reason" placeholder="e.g., Replaced by GSH…; sent to ISI for decom"></label>
+      <button class="btn warn">Retire</button>
+    </form>
+    {% else %}
+    <form method="post" action="/workstations/{{ ws.id }}/reactivate"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="btn ghost">Reactivate</button></form>
+    {% endif %}
+    {% if user.role == 'admin' %}
+    <form method="post" action="/workstations/{{ ws.id }}/delete" data-confirm="Permanently delete this record? Prefer Retire for disposed devices.">
+      <input type="hidden" name="csrf" value="{{ csrf }}"><button class="btn danger small">Delete permanently</button></form>
+    {% endif %}
+  </section>
+  {% endif %}
+  {% if related %}
+  <section class="card">
+    <h2>Same hostname or tag</h2>
+    <table class="tight"><thead><tr><th>Hostname</th><th>Tag</th><th>Owner</th><th>Created</th><th>Status</th></tr></thead>
+      <tbody>{% for r in related %}<tr><td class="mono"><a href="/workstations/{{ r.id }}">{{ r.hostname or '—' }}</a></td><td class="mono">{{ r.tag_number or '' }}</td>
+        <td>{{ r.owner or '' }}</td><td>{{ r.created_date or '' }}</td><td>{{ r.status }}</td></tr>{% endfor %}</tbody></table>
+  </section>
+  {% endif %}
+  <section class="card">
+    <h2>Change history</h2>
+    <ul class="feed">
+      {% for h in history %}
+      <li><span class="muted">{{ h.ts }}</span> <b title="{{ h.username }}">{{ h.actor_name or h.username }}</b> {{ h.action }}
+        {% if h.ip %}<span class="muted small">from {{ h.ip }}</span>{% endif %}
+        {% if h.action == 'update' and h.details_obj %}
+          <ul class="diff">{% for f, ch in h.details_obj.items() %}<li><code>{{ f }}</code>: <s>{{ ch[0] or '∅' }}</s> → {{ ch[1] or '∅' }}</li>{% endfor %}</ul>
+        {% elif h.details_obj and h.details_obj.reason %}<div class="muted">{{ h.details_obj.reason }}</div>{% endif %}
+      </li>
+      {% else %}<li class="muted">No changes since the initial import{% if ws.sheet_row %} (sheet row {{ ws.sheet_row }}){% endif %}.</li>{% endfor %}
+    </ul>
+    <p class="muted small">Last updated {{ ws.updated_at or '—' }} by {{ ws.updated_by or '—' }}</p>
+  </section>
+</aside>
+{% endif %}
+</div>
+{% endblock %}

@@ -1,0 +1,41 @@
+{% extends "base.html" %}
+{% set can_edit = user.role in ('editor','admin') %}
+{% block content %}
+<div class="pagehead"><h1>Frequent Buys <small>standard-issue purchasing reference</small></h1></div>
+<div class="buygrid">
+{% for cat, items in grouped.items() %}
+<section class="card">
+  <h2>{{ cat }}</h2>
+  <ul class="buys">{% for b in items %}
+    <li><div><b>{{ b.comment or '' }}</b></div>
+      <div class="small">{% if b.url %}<a href="{{ b.url }}" target="_blank" rel="noopener noreferrer">{{ b.item }}</a>{% else %}{{ b.item }}{% endif %}</div>
+      {% if can_edit %}
+      <button type="button" class="link small" data-toggle="buy-{{ b.id }}">Edit</button>
+      <div id="buy-{{ b.id }}" class="hidden">
+        <form method="post" action="/buys/save" class="form compact">
+          <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="id" value="{{ b.id }}">
+          <label>Category <input name="category" value="{{ b.category or '' }}"></label>
+          <label>Item <input name="item" value="{{ b.item or '' }}"></label>
+          <label>URL <input name="url" value="{{ b.url or '' }}" type="url"></label>
+          <label>Comment <input name="comment" value="{{ b.comment or '' }}"></label>
+          <button class="btn small">Save</button></form>
+        <form method="post" action="/buys/{{ b.id }}/delete" data-confirm="Delete this entry?"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="btn danger small">Delete</button></form>
+      </div>
+      {% endif %}</li>
+  {% endfor %}</ul>
+</section>
+{% else %}<p class="muted">Nothing here yet — import the sheet to load the Frequent Buys tab.</p>{% endfor %}
+</div>
+{% if can_edit %}
+<section class="card narrow">
+  <h2>Add entry</h2>
+  <form method="post" action="/buys/save" class="form">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <div class="row2"><label>Category <input name="category" required></label><label>Comment <input name="comment" placeholder="e.g., Standard-issue"></label></div>
+    <label>Item <input name="item" required></label>
+    <label>URL <input name="url" type="url" placeholder="https://"></label>
+    <button class="btn">Add</button>
+  </form>
+</section>
+{% endif %}
+{% endblock %}

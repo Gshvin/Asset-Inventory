@@ -1,0 +1,22 @@
+{% extends "base.html" %}
+{% block content %}
+<section class="login card">
+  <div class="brand big"><span class="logo">▣</span><div><strong>{{ app_title }}</strong><small>{{ org_name }}</small></div></div>
+  {% if sso and not breakglass %}
+    <a class="btn wide ms" href="/saml/login?next={{ next|urlencode }}">
+      <span class="mslogo" aria-hidden="true"><i></i><i></i><i></i><i></i></span> Sign in with Microsoft
+    </a>
+    <p class="muted small center">Use your organization account. Access is granted through Entra ID.</p>
+  {% endif %}
+  {% if show_local %}
+    {% if breakglass %}<div class="flash warn">Break-glass sign-in, for emergencies only (e.g., an Entra ID outage). Every use is recorded in the audit log.</div>{% endif %}
+    <form method="post" action="/login" class="form">
+      <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="next" value="{{ next }}">
+      <label>Username <input name="username" required autofocus autocomplete="username"></label>
+      <label>Password <input type="password" name="password" required autocomplete="current-password"></label>
+      <button class="btn wide">Sign in</button>
+    </form>
+    {% if breakglass %}<p class="center small"><a href="/login">← Back to Microsoft sign-in</a></p>{% endif %}
+  {% endif %}
+</section>
+{% endblock %}

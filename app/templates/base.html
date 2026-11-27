@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{% block title %}{{ app_title }}{% endblock %}</title>
+  <link rel="stylesheet" href="/static/style.css">
+  <script src="/static/app.js" defer></script>
+</head>
+<body>
+{% if user %}
+<header class="topbar">
+  <div class="brand">
+    <span class="logo">▣</span>
+    <div><strong>{{ app_title }}</strong><small>{{ org_name }}</small></div>
+  </div>
+  <nav>
+    <a href="/" class="{{ 'on' if path == '/' }}">Dashboard</a>
+    <a href="/workstations" class="{{ 'on' if path.startswith('/workstations') }}">Workstations</a>
+    <a href="/stock" class="{{ 'on' if path.startswith('/stock') }}">Stock</a>
+    <a href="/quality" class="{{ 'on' if path.startswith('/quality') }}">Data Quality</a>
+    <a href="/buys" class="{{ 'on' if path.startswith('/buys') }}">Frequent Buys</a>
+    <a href="/data" class="{{ 'on' if path.startswith('/data') }}">Import / Export</a>
+    <a href="/activity" class="{{ 'on' if path.startswith('/activity') }}">Audit Log</a>
+    {% if user.role == 'admin' %}<a href="/users" class="{{ 'on' if path.startswith('/users') }}">Users</a>{% endif %}
+  </nav>
+  <form class="quick" action="/lookup" method="get">
+    <input name="q" placeholder="Hostname or tag…  ( / )" aria-label="Quick lookup">
+  </form>
+  <div class="who">
+    <a href="/account" title="{{ user.username }}">{{ user.name }}</a> <span class="role">{{ user.role }}</span>
+    {% if user.source == 'local' and sso %}<span class="role bg">break-glass</span>{% endif %}
+    <form method="post" action="/logout" class="inline"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="link">Sign out</button></form>
+  </div>
+</header>
+{% endif %}
+<main>
+  {% for kind, msg in flashes %}<div class="flash {{ kind }}" role="status">{{ msg }}</div>{% endfor %}
+  {% block content %}{% endblock %}
+</main>
+</body>
+</html>

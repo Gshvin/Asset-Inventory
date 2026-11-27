@@ -1,0 +1,66 @@
+{% extends "base.html" %}
+{% macro sortlink(col, label) -%}
+  {%- set q = dict(base_q) -%}
+  {%- set _ = q.update({'sort': col, 'dir': ('asc' if sort == col and direction == 'DESC' else 'desc')}) -%}
+  <a href="?{{ q|urlencode }}">{{ label }}{% if sort == col %} {{ '▲' if direction == 'ASC' else '▼' }}{% endif %}</a>
+{%- endmacro %}
+{% block content %}
+<div class="pagehead">
+  <h1>Workstations <small>{{ total }} {{ (params.status or 'Active')|lower if params.status != 'all' else 'total' }}</small></h1>
+  <div class="actions">
+    <a class="btn ghost" href="/export/workstations.csv?{{ base_q|urlencode }}">Export CSV</a>
+    <a class="btn ghost" href="/export/inventory.xlsx?{{ base_q|urlencode }}">Export XLSX</a>
+    {% if user.role in ('editor','admin') %}<a class="btn" href="/workstations/new">+ Add workstation</a>{% endif %}
+  </div>
+</div>
+<form class="filters" method="get">
+  <input type="search" name="q" value="{{ params.q or '' }}" placeholder="Search hostname, tag, owner, location, notes, ticket…" autofocus>
+  <select name="status" data-autosubmit aria-label="Status">
+    {% for s in ['Active','Retired','all'] %}<option value="{{ s }}" {{ 'selected' if (params.status or 'Active') == s }}>{{ 'All' if s=='all' else s }}</option>{% endfor %}
+  </select>
+  <select name="department" data-autosubmit aria-label="Department">
+    <option value="">All departments</option>
+    {% for key, label in depts %}<option value="{{ key }}" {{ 'selected' if params.department == key }}>{{ label }}</option>{% endfor %}
+  </select>
+  <select name="ownership" data-autosubmit aria-label="Ownership">
+    <option value="">Any ownership</option>
+    {% for o in ['Individual','Shared'] %}<option {{ 'selected' if params.ownership == o }}>{{ o }}</option>{% endfor %}
+  </select>
+  <label class="small">Created since <input type="date" name="since" value="{{ params.since or '' }}" data-autosubmit></label>
+  <button class="btn">Filter</button>
+  <a class="btn ghost" href="/workstations">Reset</a>
+</form>
+<div class="tablewrap">
+<table class="data">
+  <thead><tr>
+    <th>{{ sortlink('hostname','Hostname') }}</th><th>{{ sortlink('tag_number','Tag') }}</th><th>{{ sortlink('ownership','Ownership') }}</th>
+    <th>{{ sortlink('owner','Owner') }}</th><th>{{ sortlink('department','Department') }}</th><th>{{ sortlink('location','Location') }}</th>
+    <th>{{ sortlink('created_date','Created') }}</th><th>{{ sortlink('modified_date','Modified') }}</th><th>Notes</th><th>{{ sortlink('ticket_number','Ticket') }}</th>
+  </tr></thead>
+  <tbody>
+  {% for r in rows %}
+    {% set iss = imap.get(r.id, []) %}
+    <tr class="{{ 'retired' if r.status == 'Retired' }}" data-href="/workstations/{{ r.id }}">
+      <td class="mono"><a href="/workstations/{{ r.id }}">{{ r.hostname or '—' }}</a>
+        {% for i in iss if i.severity == 'high' %}<span class="badge high" title="{{ i.kind }}: {{ i.detail }}">!</span>{% endfor %}
+        {% if r.status == 'Retired' %}<span class="badge muted">retired</span>{% endif %}</td>
+      <td class="mono">{{ r.tag_number or '' }}</td><td>{{ r.ownership or '' }}</td><td>{{ r.owner or '' }}</td>
+      <td>{{ r.department or '' }}</td><td>{{ r.location or '' }}</td>
+      <td class="nowrap">{{ r.created_date or '' }}</td><td class="nowrap">{{ r.modified_date or '' }}</td>
+      <td class="notes" title="{{ r.notes or '' }}">{{ r.notes or '' }}</td><td class="mono">{{ r.ticket_number or '' }}</td>
+    </tr>
+  {% else %}<tr><td colspan="10" class="muted center">No workstations match.</td></tr>{% endfor %}
+  </tbody>
+</table>
+</div>
+<div class="pager">
+  {% set q = dict(base_q) %}
+  {% if page > 1 %}{% set _ = q.update({'page': page - 1}) %}<a class="btn ghost" href="?{{ q|urlencode }}">← Prev</a>{% endif %}
+  <span>Page {{ page }} of {{ pages }}</span>
+  {% if page < pages %}{% set _ = q.update({'page': page + 1}) %}<a class="btn ghost" href="?{{ q|urlencode }}">Next →</a>{% endif %}
+  <form method="get" class="inline">
+    {% for k, v in base_q.items() if k != 'per' %}<input type="hidden" name="{{ k }}" value="{{ v }}">{% endfor %}
+    <select name="per" data-autosubmit aria-label="Rows per page">{% for n in [25,50,100,250,500] %}<option {{ 'selected' if per == n }}>{{ n }}</option>{% endfor %}</select> per page
+  </form>
+</div>
+{% endblock %}

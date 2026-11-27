@@ -1,0 +1,18 @@
+{% extends "base.html" %}
+{% block content %}
+<div class="pagehead"><h1>Account</h1></div>
+<section class="card narrow">
+  <dl class="kv"><dt>Name</dt><dd>{{ user.name }}</dd><dt>Username</dt><dd>{{ user.username }}</dd>
+    <dt>Role</dt><dd>{{ user.role }}</dd><dt>Sign-in</dt><dd>{{ 'Microsoft Entra ID (SAML)' if user.source == 'saml' else 'Local account' }}</dd></dl>
+  {% if user.source == 'local' %}
+  <h2>Change password</h2>
+  <form method="post" action="/account/password" class="form">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <label>Current password <input type="password" name="current_password" required autocomplete="current-password"></label>
+    <label>New password (14+ characters) <input type="password" name="new_password" minlength="14" required autocomplete="new-password"></label>
+    <label>Confirm new password <input type="password" name="confirm_password" minlength="14" required autocomplete="new-password"></label>
+    <button class="btn">Update password</button>
+  </form>
+  {% else %}<p class="muted">Your password, MFA, and access are managed in Microsoft Entra ID.</p>{% endif %}
+</section>
+{% endblock %}

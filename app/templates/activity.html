@@ -1,0 +1,29 @@
+{% extends "base.html" %}
+{% block content %}
+<div class="pagehead"><h1>Audit log <small>append-only · newest 500 shown</small></h1>
+  {% if user.role == 'admin' %}<a class="btn ghost" href="/export/audit.csv?{{ qs }}">Export filtered (.csv)</a>{% endif %}</div>
+<form class="filters" method="get">
+  <select name="entity" data-autosubmit aria-label="Type"><option value="">All types</option>
+    {% for e in types %}<option {{ 'selected' if p.entity == e }}>{{ e }}</option>{% endfor %}</select>
+  <input name="who" value="{{ p.who or '' }}" placeholder="User or name…" aria-label="User">
+  <input name="q" value="{{ p.q or '' }}" placeholder="Hostname, tag, ticket, record #…" aria-label="Search details">
+  <label class="small">From <input type="date" name="from" value="{{ p['from'] or '' }}"></label>
+  <label class="small">To <input type="date" name="to" value="{{ p.to or '' }}"></label>
+  <button class="btn">Filter</button><a class="btn ghost" href="/activity">Reset</a>
+</form>
+<section class="card">
+<div class="tablewrap"><table class="data">
+  <thead><tr><th>When</th><th>Who</th><th>IP</th><th>Type</th><th>Action</th><th>Record</th><th>Details</th></tr></thead>
+  <tbody>{% for a in rows %}
+  <tr><td class="nowrap">{{ a.ts }}</td>
+    <td><b>{{ a.actor_name or a.username }}</b>{% if a.actor_name and a.actor_name != a.username %}<div class="muted small">{{ a.username }}</div>{% endif %}</td>
+    <td class="mono small">{{ a.ip or '' }}</td><td>{{ a.entity }}</td>
+    <td>{% if a.action in ('login_failed','sso_login_rejected','sso_login_denied','breakglass_login','imports_unlocked','delete') %}<span class="badge high">{{ a.action }}</span>{% else %}{{ a.action }}{% endif %}</td>
+    <td>{% if a.entity == 'workstation' and a.entity_id %}<a href="/workstations/{{ a.entity_id }}">#{{ a.entity_id }}</a>{% elif a.entity_id %}#{{ a.entity_id }}{% endif %}</td>
+    <td class="small">{% if a.action == 'update' and a.details_obj is mapping %}
+        {% for f, ch in a.details_obj.items() %}{% if ch is sequence and ch is not string and ch|length == 2 %}<div><code>{{ f }}</code>: <s>{{ ch[0] if ch[0] is not none else '∅' }}</s> → {{ ch[1] if ch[1] is not none else '∅' }}</div>{% else %}<div><code>{{ f }}</code>: {{ ch }}</div>{% endif %}{% endfor %}
+      {% else %}<span class="notes mono" title="{{ a.details or '' }}">{{ (a.details or '')[:160] }}</span>{% endif %}</td></tr>
+  {% else %}<tr><td colspan="7" class="muted center">No matching events.</td></tr>{% endfor %}</tbody>
+</table></div>
+</section>
+{% endblock %}

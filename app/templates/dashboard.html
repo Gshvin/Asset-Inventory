@@ -1,0 +1,63 @@
+{% extends "base.html" %}
+{% block content %}
+<div class="pagehead">
+  <h1>Dashboard</h1>
+  <div class="muted">
+    {% if not last_import %}No data yet — <a href="/data">run the initial import of the Workstation Inventory sheet</a>.
+    {% elif not locked %}Initial import done {{ last_import.ts }}. <a href="/data">Finalize the cutover</a> to make the app the system of record.
+    {% else %}System of record · imports locked{% endif %}
+  </div>
+</div>
+
+<section class="kpis">
+  <a class="kpi" href="/workstations"><b>{{ kpi.active }}</b><span>Active workstations</span></a>
+  <a class="kpi" href="/workstations?ownership=Shared"><b>{{ kpi.shared }}</b><span>Shared</span></a>
+  <a class="kpi" href="/workstations?ownership=Individual"><b>{{ kpi.individual }}</b><span>Individual</span></a>
+  <a class="kpi" href="/workstations?since={{ kpi.since30 }}"><b>{{ kpi.last30 }}</b><span>Deployed last 30 days <em>({{ kpi.last7 }} this week)</em></span></a>
+  <a class="kpi {{ 'warn' if kpi.issues_high }}" href="/quality"><b>{{ kpi.issues_high }}</b><span>High-severity data issues <em>({{ kpi.issues_total }} total)</em></span></a>
+  <a class="kpi {{ 'warn' if kpi.low_stock }}" href="/stock"><b>{{ kpi.low_stock }}</b><span>Stock items below threshold</span></a>
+  <a class="kpi" href="/workstations?status=Retired"><b>{{ kpi.retired }}</b><span>Retired / disposed</span></a>
+</section>
+
+<div class="grid2">
+  <section class="card">
+    <h2>Deployments by month <small>(Created Date)</small></h2>
+    <div class="vbars">
+      {% for m, c in month_series %}
+      <a class="vbar" href="/workstations?status=all&since={{ m }}-01" title="{{ m }}: {{ c }}">
+        <span class="val">{{ c }}</span><span class="bar" style="height: {{ (c / mmax * 100)|round(1) }}%"></span>
+        <span class="lbl">{{ m[5:] }}/{{ m[2:4] }}</span></a>
+      {% endfor %}
+    </div>
+  </section>
+  <section class="card">
+    <h2>Top departments <small>(active)</small></h2>
+    <div class="hbars">
+      {% for d, c in top_depts %}
+      <a class="hbar" href="/workstations?department={{ d|lower|urlencode }}">
+        <span class="lbl">{{ d }}</span><span class="track"><span class="bar" style="width: {{ (c / dmax * 100)|round(1) }}%"></span></span>
+        <span class="val">{{ c }}</span></a>
+      {% endfor %}
+    </div>
+  </section>
+  <section class="card">
+    <h2>Stock on hand</h2>
+    <div class="chips">{% for g, n in group_totals.items() %}<span class="chip"><b>{{ n }}</b> {{ g }}</span>{% endfor %}</div>
+    {% if low %}
+      <h3>Below reorder threshold</h3>
+      <table class="tight"><thead><tr><th>Device</th><th class="num">Available</th><th class="num">Threshold</th></tr></thead>
+        <tbody>{% for s in low %}<tr class="low"><td>{{ s.device }}</td><td class="num">{{ s.available }}</td><td class="num">{{ s.threshold }}</td></tr>{% endfor %}</tbody></table>
+    {% else %}<p class="muted">All stock items are at or above their thresholds.</p>{% endif %}
+  </section>
+  <section class="card">
+    <h2>Recent changes</h2>
+    <ul class="feed">
+      {% for a in activity %}
+      <li><span class="muted">{{ a.ts }}</span> <b title="{{ a.username }}">{{ a.actor_name or a.username }}</b> {{ a.action }} {{ a.entity }}
+        {% if a.entity == 'workstation' and a.entity_id %}<a href="/workstations/{{ a.entity_id }}">#{{ a.entity_id }}</a>{% endif %}</li>
+      {% else %}<li class="muted">No changes yet.</li>{% endfor %}
+    </ul>
+    <a href="/activity">Full audit log →</a>
+  </section>
+</div>
+{% endblock %}
