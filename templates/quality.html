@@ -1,0 +1,52 @@
+{% extends "base.html" %}
+{% block content %}
+<div class="pagehead">
+  <h1>Data Quality <small>{{ total }} issue(s) across active records</small></h1>
+  <div class="actions">
+    <span class="muted small">Checked {{ checked_at }}</span>
+    <a class="btn ghost" href="/quality{{ '?kind=' ~ kind|urlencode if kind }}">↻ Refresh</a>
+  </div>
+</div>
+<section class="card">
+  <div class="chips">
+    <a class="chip {{ 'on' if not kind }}" href="/quality">All <b>{{ total }}</b></a>
+    {% for k, (sev, desc) in checks.items() %}{% if counts.get(k) %}
+      <a class="chip sev-{{ sev }} {{ 'on' if kind == k }}" href="/quality?kind={{ k|urlencode }}" title="{{ desc }}">{{ k }} <b>{{ counts[k] }}</b></a>
+    {% endif %}{% endfor %}
+  </div>
+  {% if kind %}<p class="muted">{{ checks[kind][1] }}</p>{% endif %}
+</section>
+{% if dup_groups and (not kind or kind == 'Duplicate hostname') %}
+<section class="card" id="duplicates">
+  <h2>Duplicate hostnames <small>{{ dup_groups|length }} group(s)</small></h2>
+  <p class="muted">Usually a PC was replaced (new tag, same name) and the old row was never retired. Pick the record to keep — the others are marked Retired with a reason and stay searchable.</p>
+  {% for g in dup_groups %}
+  <form method="post" action="/quality/resolve-duplicate" class="dupgroup" data-confirm="Keep the selected record and retire the others for {{ g.hostname }}?">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <h3 class="mono">{{ g.hostname }}</h3>
+    <table class="tight">
+      <thead><tr><th>Keep</th><th>Tag</th><th>Owner</th><th>Department</th><th>Location</th><th>Created</th><th>Notes</th><th>Ticket</th></tr></thead>
+      <tbody>{% for r in g.records %}
+        <tr><td><input type="radio" name="keep_id" value="{{ r.id }}" {{ 'checked' if loop.last }} aria-label="Keep record {{ r.id }}"></td>
+          <td class="mono"><a href="/workstations/{{ r.id }}">{{ r.tag_number or '—' }}</a></td><td>{{ r.owner or '' }}</td>
+          <td>{{ r.department or '' }}</td><td>{{ r.location or '' }}</td><td class="nowrap">{{ r.created_date or '' }}</td>
+          <td class="notes">{{ r.notes or '' }}</td><td class="mono">{{ r.ticket_number or '' }}</td></tr>
+      {% endfor %}</tbody>
+    </table>
+    {% if user.role in ('editor','admin') %}<button class="btn small">Keep selected, retire others</button>{% endif %}
+  </form>
+  {% endfor %}
+</section>
+{% endif %}
+<section class="card">
+  <h2>Issues</h2>
+  <div class="tablewrap"><table class="data">
+    <thead><tr><th>Severity</th><th>Issue</th><th>Hostname</th><th>Tag</th><th>Department</th><th>Detail</th></tr></thead>
+    <tbody>{% for i in issues %}
+      <tr data-href="/workstations/{{ i.id }}"><td><span class="badge {{ i.severity }}">{{ i.severity }}</span></td><td>{{ i.kind }}</td>
+        <td class="mono"><a href="/workstations/{{ i.id }}">{{ i.hostname or '—' }}</a></td><td class="mono">{{ i.tag_number or '' }}</td>
+        <td>{{ i.department or '' }}</td><td class="notes">{{ i.detail }}</td></tr>
+    {% else %}<tr><td colspan="6" class="muted center">No issues found.</td></tr>{% endfor %}</tbody>
+  </table></div>
+</section>
+{% endblock %}
