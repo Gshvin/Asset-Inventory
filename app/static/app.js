@@ -19,4 +19,36 @@ document.addEventListener("DOMContentLoaded", () => {
   document.addEventListener("keydown", (e) => {
     if (e.key === "/" && quick && !e.target.closest("input,textarea,select")) { e.preventDefault(); quick.focus(); }
   });
+
+  // Data Quality: show what changed since the previous check (per browser)
+  const q = document.getElementById("qdelta");
+  if (q) {
+    const KEY = "assetTracker.qualityCounts";
+    const now = {};
+    for (const [k, v] of Object.entries(q.dataset)) if (k !== "checked") now[k] = parseInt(v, 10) || 0;
+    let prev = null;
+    try { prev = JSON.parse(localStorage.getItem(KEY) || "null"); } catch (e) { prev = null; }
+    if (prev && prev.counts) {
+      const changes = [];
+      document.querySelectorAll(".delta[data-key]").forEach((s) => {
+        const k = s.dataset.key;
+        if (!(k in prev.counts)) return;
+        const d = now[k] - prev.counts[k];
+        if (d !== 0) {
+          s.textContent = (d > 0 ? "+" : "−") + Math.abs(d);
+          s.className = "delta " + (d > 0 ? "up" : "down");
+          const chip = s.closest("[data-name]");
+          if (chip) changes.push(`${chip.dataset.name} ${d > 0 ? "+" : "−"}${Math.abs(d)}`);
+        }
+      });
+      if (changes.length) {
+        q.textContent = `Changes since your last check (${prev.checked}): ${changes.join(", ")}.`;
+        q.classList.add(now.total > prev.counts.total ? "warn" : "ok");
+      } else {
+        q.textContent = `No changes since your last check (${prev.checked}).`;
+      }
+      q.classList.remove("hidden");
+    }
+    try { localStorage.setItem(KEY, JSON.stringify({ counts: now, checked: q.dataset.checked })); } catch (e) {}
+  }
 });
