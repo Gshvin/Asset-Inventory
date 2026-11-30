@@ -110,6 +110,6 @@ aside form + form { margin-top: 10px; }
 .cutover.done { border-left: 4px solid var(--green); }
 
 /* Frequent Buys: larger, easier-to-read category headings */
-.buygrid .card h2 { font-size: 20px; font-weight: 700; color: var(--blue); padding-bottom: 8px; margin-bottom: 10px; border-bottom: 2px solid var(--blue-soft); }
+.buygrid .card h2, h2.buycat { font-size: 22px !important; font-weight: 700; color: var(--blue); padding-bottom: 8px; margin-bottom: 10px; border-bottom: 2px solid var(--blue-soft); letter-spacing: .01em; }
 .buys li b { font-size: 14px; }
 .buys li .small { font-size: 13px; }

@@ -5,7 +5,7 @@
 <div class="buygrid">
 {% for cat, items in grouped.items() %}
 <section class="card">
-  <h2>{{ cat }}</h2>
+  <h2 class="buycat">{{ cat }}</h2>
   <ul class="buys">{% for b in items %}
     <li><div><b>{{ b.comment or '' }}</b></div>
       <div class="small">{% if b.url %}<a href="{{ b.url }}" target="_blank" rel="noopener noreferrer">{{ b.item }}</a>{% else %}{{ b.item }}{% endif %}</div>
