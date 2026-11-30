@@ -3,7 +3,8 @@ services:
     build:
       context: .
       dockerfile: Dockerfile
-    image: gsh/asset-tracker:latest
+    #image: gsh/asset-tracker:latest
+    pull_policy: build
     container_name: asset-tracker
     restart: unless-stopped
     env_file: stack.env
