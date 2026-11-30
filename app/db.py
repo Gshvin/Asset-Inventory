@@ -1,4 +1,8 @@
-"""SQLite storage layer."""
+"""SQLite storage layer.
+
+Timestamps are stored in UTC ("YYYY-MM-DD HH:MM:SS") and converted to local time
+(LOCAL_TZ, default America/Indiana/Vincennes) only when displayed or exported.
+"""
 import datetime as dt
 import glob
 import json
@@ -6,13 +10,15 @@ import os
 import sqlite3
 from contextlib import contextmanager
 from contextvars import ContextVar
+from zoneinfo import ZoneInfo
 
 DATA_DIR = os.environ.get("DATA_DIR", "/data")
 DB_PATH = os.environ.get("DB_PATH", os.path.join(DATA_DIR, "inventory.db"))
 BACKUP_DIR = os.path.join(DATA_DIR, "backups")
 BACKUP_KEEP = int(os.environ.get("BACKUP_KEEP", "30"))
+LOCAL_TZ = ZoneInfo(os.environ.get("LOCAL_TZ") or os.environ.get("TZ") or "America/Indiana/Vincennes")
+TS_FMT = "%Y-%m-%d %H:%M:%S"
 
-# Per-request audit context (set by middleware): ip, user agent, display name
 AUDIT_CTX: ContextVar[dict] = ContextVar("AUDIT_CTX", default={})
 
 SCHEMA = """
@@ -67,7 +73,6 @@ CREATE TABLE IF NOT EXISTS saml_requests (
 CREATE TABLE IF NOT EXISTS saml_assertions (id TEXT PRIMARY KEY, expires REAL NOT NULL);
 """
 
-# Columns added after v1 (idempotent migrations, safe on an existing DB)
 MIGRATIONS = [
     ("users", "display_name", "TEXT"),
     ("users", "email", "TEXT"),
@@ -78,7 +83,6 @@ MIGRATIONS = [
     ("audit_log", "user_agent", "TEXT"),
 ]
 
-# Audit log is append-only: UPDATE/DELETE are blocked inside the database itself
 POST_MIGRATION = """
 CREATE TRIGGER IF NOT EXISTS audit_no_update BEFORE UPDATE ON audit_log
 BEGIN SELECT RAISE(ABORT, 'audit_log is append-only'); END;
@@ -93,14 +97,45 @@ WS_FIELDS = ["hostname", "tag_number", "ownership", "owner", "department", "loca
              "created_date", "modified_date", "notes", "ticket_number"]
 
 
+# ------------------------------------------------------------------ time helpers
 def now_iso() -> str:
-    return dt.datetime.now().replace(microsecond=0).isoformat(sep=" ")
+    """Current time in UTC, for storage. Independent of the container's TZ."""
+    return dt.datetime.now(dt.timezone.utc).strftime(TS_FMT)
 
 
 def today_iso() -> str:
-    return dt.date.today().isoformat()
+    """Today's date in local time (for Created/Modified/Retired dates)."""
+    return dt.datetime.now(LOCAL_TZ).date().isoformat()
 
 
+def local_now_str() -> str:
+    return dt.datetime.now(LOCAL_TZ).strftime(TS_FMT)
+
+
+def to_local(value):
+    """Convert a stored UTC timestamp string to local time. Other values are returned unchanged."""
+    if not isinstance(value, str) or len(value) < 19:
+        return value
+    try:
+        utc = dt.datetime.strptime(value[:19].replace("T", " "), TS_FMT).replace(tzinfo=dt.timezone.utc)
+    except ValueError:
+        return value
+    return utc.astimezone(LOCAL_TZ).strftime(TS_FMT)
+
+
+def local_date_to_utc(date_str: str, end_of_day=False) -> str | None:
+    """Local calendar date (YYYY-MM-DD) -> UTC timestamp bound for filtering."""
+    try:
+        d = dt.date.fromisoformat(date_str)
+    except (TypeError, ValueError):
+        return None
+    if end_of_day:
+        d = d + dt.timedelta(days=1)
+    local = dt.datetime(d.year, d.month, d.day, tzinfo=LOCAL_TZ)
+    return local.astimezone(dt.timezone.utc).strftime(TS_FMT)
+
+
+# ------------------------------------------------------------------ db
 def _connect() -> sqlite3.Connection:
     conn = sqlite3.connect(DB_PATH, timeout=30)
     conn.row_factory = sqlite3.Row
@@ -158,9 +193,8 @@ def set_setting(key, value):
 
 
 def backup(label="manual") -> str:
-    """Online, consistent copy of the DB using the SQLite backup API."""
     os.makedirs(BACKUP_DIR, exist_ok=True)
-    stamp = dt.datetime.now().strftime("%Y%m%d-%H%M%S")
+    stamp = dt.datetime.now(LOCAL_TZ).strftime("%Y%m%d-%H%M%S")
     path = os.path.join(BACKUP_DIR, f"inventory-{stamp}-{label}.db")
     src = _connect()
     dst = sqlite3.connect(path)

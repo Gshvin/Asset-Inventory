@@ -27,6 +27,18 @@ API_TOKEN = os.environ.get("API_TOKEN", "")
 MAX_UPLOAD_MB = int(os.environ.get("MAX_UPLOAD_MB", "20"))
 SSO = saml.enabled()
 
+# Stored UTC timestamps that are shown to users in local time
+TS_KEYS = {"ts", "last_login", "created_at", "updated_at"}
+
+
+def _localize(obj):
+    """Return a copy of obj with known timestamp fields converted from UTC to local time."""
+    if isinstance(obj, dict):
+        return {k: (db.to_local(v) if k in TS_KEYS else _localize(v)) for k, v in obj.items()}
+    if isinstance(obj, list):
+        return [_localize(v) for v in obj]
+    return obj
+
 
 def _secret_key() -> str:
     key = os.environ.get("SECRET_KEY")
@@ -57,6 +69,7 @@ async def _metadata_refresh_loop():
 async def lifespan(app):
     db.init_db()
     auth.ensure_bootstrap_admin()
+    log.info("Display time zone: %s (local now %s)", db.LOCAL_TZ.key, db.local_now_str())
     task = None
     if SSO:
         try:
@@ -82,7 +95,6 @@ templates = Jinja2Templates(directory=os.path.join(BASE, "templates"))
 
 @app.middleware("http")
 async def request_context(request: Request, call_next):
-    # Client IP is the real user IP when uvicorn trusts the reverse proxy (FORWARDED_ALLOW_IPS)
     db.AUDIT_CTX.set({"ip": request.client.host if request.client else None,
                       "user_agent": request.headers.get("user-agent")})
     resp = await call_next(request)
@@ -92,7 +104,6 @@ async def request_context(request: Request, call_next):
     resp.headers["Content-Security-Policy"] = (
         "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; "
         "frame-ancestors 'none'; form-action 'self' https://login.microsoftonline.com")
-    # Live inventory: never serve pages/data from browser cache (static CSS/JS may still be cached)
     if not request.url.path.startswith("/static"):
         resp.headers["Cache-Control"] = "no-store"
     return resp
@@ -132,7 +143,7 @@ def current_user(request: Request):
     u = request.session.get("user")
     if not u:
         return None
-    with db.get_db() as conn:  # re-checked every request: deactivation/role changes apply immediately
+    with db.get_db() as conn:
         row = conn.execute("SELECT id, username, role, active, display_name, auth_source FROM users WHERE id=?",
                            (u["id"],)).fetchone()
     if not row or not row["active"]:
@@ -160,6 +171,7 @@ def require(request: Request, role: str = "viewer"):
 
 
 def render(request: Request, name: str, user=None, **ctx):
+    ctx = _localize(ctx)  # all displayed timestamps → local time
     ctx.update(user=user, app_title=APP_TITLE, org_name=ORG_NAME, sso=SSO,
                csrf=csrf_token(request), flashes=request.session.pop("flash", []), path=request.url.path)
     return templates.TemplateResponse(request, name, ctx)
@@ -229,7 +241,6 @@ def login_page(request: Request, next: str = "/"):
 
 @app.get("/login/local")
 def login_local_page(request: Request, next: str = "/"):
-    """Break-glass local admin login (SSO mode) — e.g. during an Entra outage."""
     if SSO and not saml.allow_local_breakglass():
         raise HTTPException(404, "Not found")
     return render(request, "login.html", next=safe_next(next), show_local=True, breakglass=SSO)
@@ -277,7 +288,6 @@ def saml_login(request: Request, next: str = "/"):
 
 @app.post("/saml/acs")
 async def saml_acs(request: Request):
-    """Assertion Consumer Service — Entra posts the signed SAMLResponse here (no CSRF token by design)."""
     if not SSO:
         raise HTTPException(404, "Not found")
     form = await request.form()
@@ -296,7 +306,7 @@ async def saml_acs(request: Request):
     role = saml.map_role(role_values)
     u, reason = auth.upsert_saml_user(ident, role, saml.role_source(), saml.default_role())
     if not u:
-        with db.get_db() as conn:  # commit the audit row BEFORE raising (raising inside would roll it back)
+        with db.get_db() as conn:
             db.audit(conn, ident["upn"], "auth", None, "sso_login_denied",
                      {"reason": reason, "oid": ident.get("oid"), "claims": role_values[:20]}, actor_name=ident.get("name"))
         msg = ("Your account is not assigned a role for the Asset Tracker. Ask an admin to assign you "
@@ -362,7 +372,7 @@ async def change_password(request: Request):
 @app.get("/")
 def dashboard(request: Request):
     user = require(request)
-    today = dt.date.today()
+    today = dt.date.fromisoformat(db.today_iso())
     with db.get_db() as conn:
         rows = active_rows(conn)
         retired = conn.execute("SELECT COUNT(*) FROM workstations WHERE status='Retired'").fetchone()[0]
@@ -593,7 +603,7 @@ def quality_page(request: Request, kind: str = ""):
     counts = Counter(i["kind"] for i in issues)
     shown = [i for i in issues if not kind or i["kind"] == kind]
     return render(request, "quality.html", user, issues=shown[:1000], counts=counts, checks=quality.CHECKS,
-                  kind=kind, dup_groups=dup_groups, total=len(issues), checked_at=db.now_iso())
+                  kind=kind, dup_groups=dup_groups, total=len(issues), checked_at=db.local_now_str())
 
 
 @app.post("/quality/resolve-duplicate")
@@ -730,7 +740,7 @@ def buys_page(request: Request):
         rows = [dict(r) for r in conn.execute("SELECT * FROM frequent_buys ORDER BY category, sort_order")]
     for r in rows:
         if r["url"] and not r["url"].lower().startswith(("http://", "https://")):
-            r["url"] = None  # never render javascript:/file: links
+            r["url"] = None
     grouped = defaultdict(list)
     for r in rows:
         grouped[(r["category"] or "Other").strip()].append(r)
@@ -829,11 +839,10 @@ async def data_import(request: Request):
 
 @app.post("/data/lock")
 async def data_lock(request: Request):
-    """Finalize cutover: the app becomes the system of record; spreadsheet imports are disabled."""
     user = require(request, "admin")
     await form_checked(request)
     path = db.backup("cutover")
-    info = f"{db.now_iso()} by {user['name']}"
+    info = f"{db.local_now_str()} by {user['name']}"
     db.set_setting("imports_locked", "1")
     db.set_setting("imports_locked_info", info)
     with db.get_db() as conn:
@@ -875,7 +884,7 @@ def export_csv(request: Request):
         rows, *_ = query_workstations(conn, dict(request.query_params), paginate=False)
         db.audit(conn, user["username"], "export", None, "workstations_csv", {"rows": len(rows), "filters": dict(request.query_params)})
     return Response(exporter.workstations_csv(rows), media_type="text/csv",
-                    headers={"Content-Disposition": f'attachment; filename="workstations-{dt.date.today()}.csv"'})
+                    headers={"Content-Disposition": f'attachment; filename="workstations-{db.today_iso()}.csv"'})
 
 
 @app.get("/export/inventory.xlsx")
@@ -890,7 +899,7 @@ def export_xlsx(request: Request):
         db.audit(conn, user["username"], "export", None, "inventory_xlsx", {"rows": len(rows)})
     return Response(exporter.full_workbook(rows, stock, buys),
                     media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-                    headers={"Content-Disposition": f'attachment; filename="Workstation Inventory export {dt.date.today()}.xlsx"'})
+                    headers={"Content-Disposition": f'attachment; filename="Workstation Inventory export {db.today_iso()}.xlsx"'})
 
 
 # ------------------------------------------------------------------ audit log
@@ -908,12 +917,14 @@ def audit_query(conn, p, limit=None):
     if p.get("q"):
         where.append("(details LIKE ? OR action LIKE ? OR CAST(entity_id AS TEXT)=?)")
         args += [f"%{p['q']}%", f"%{p['q']}%", p["q"]]
-    if p.get("from"):
+    start = db.local_date_to_utc(p.get("from")) if p.get("from") else None
+    end = db.local_date_to_utc(p.get("to"), end_of_day=True) if p.get("to") else None
+    if start:
         where.append("ts >= ?")
-        args.append(p["from"])
-    if p.get("to"):
-        where.append("ts < date(?, '+1 day')")
-        args.append(p["to"])
+        args.append(start)
+    if end:
+        where.append("ts < ?")
+        args.append(end)
     sql = f"SELECT * FROM audit_log {'WHERE ' + ' AND '.join(where) if where else ''} ORDER BY id DESC"
     if limit:
         sql += f" LIMIT {int(limit)}"
@@ -942,8 +953,8 @@ def export_audit(request: Request):
     with db.get_db() as conn:
         rows = audit_query(conn, p)
         db.audit(conn, user["username"], "export", None, "audit_csv", {"rows": len(rows), "filters": p})
-    return Response(exporter.audit_csv(rows), media_type="text/csv",
-                    headers={"Content-Disposition": f'attachment; filename="asset-tracker-audit-{dt.date.today()}.csv"'})
+    return Response(exporter.audit_csv(_localize(rows)), media_type="text/csv",
+                    headers={"Content-Disposition": f'attachment; filename="asset-tracker-audit-{db.today_iso()}.csv"'})
 
 
 # ------------------------------------------------------------------ users
@@ -975,9 +986,9 @@ async def users_save(request: Request):
             if uid == user["id"] and (role != "admin" or not active):
                 raise HTTPException(400, "You can't remove your own admin role or deactivate yourself.")
             if target["auth_source"] == "saml" and SSO and saml.role_source() == "entra":
-                role = target["role"]  # roles come from Entra app-role assignments
+                role = target["role"]
             if target["auth_source"] == "local" and SSO:
-                role = "admin"  # local accounts are break-glass admins only
+                role = "admin"
             conn.execute("UPDATE users SET role=?, active=? WHERE id=?", (role, active, uid))
             if pw:
                 if target["auth_source"] != "local":
@@ -1023,7 +1034,7 @@ def api_workstations(request: Request):
     api_auth(request)
     with db.get_db() as conn:
         rows, total, *_ = query_workstations(conn, dict(request.query_params), paginate=False)
-    return {"total": total, "items": rows}
+    return {"total": total, "items": _localize(rows)}
 
 
 @app.get("/api/lookup")
@@ -1036,7 +1047,7 @@ def api_lookup(request: Request, hostname: str = "", tag: str = ""):
             "SELECT * FROM workstations WHERE (?!='' AND hostname=?) OR (?!='' AND tag_number=?) "
             "ORDER BY status='Active' DESC, created_date DESC",
             (hostname, hostname.replace(" ", "").upper(), tag, tag.strip()))]
-    return {"count": len(rows), "items": rows}
+    return {"count": len(rows), "items": _localize(rows)}
 
 
 @app.get("/api/stock")
@@ -1051,7 +1062,6 @@ def api_stock(request: Request):
 
 @app.get("/lookup")
 def lookup_redirect(request: Request, q: str = ""):
-    """Deep link for Service Desk: /lookup?q=GSH061000138 → record (or search results)."""
     require(request)
     q = q.strip()
     with db.get_db() as conn:
