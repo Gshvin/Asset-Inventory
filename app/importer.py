@@ -62,7 +62,7 @@ def clean_date(v, warnings=None, ctx=""):
         return v.date().isoformat()
     if isinstance(v, dt.date):
         return v.isoformat()
-    if isinstance(v, (int, float)) and 20000 < v < 80000:  # Excel serial stored as a number
+    if isinstance(v, (int, float)) and 20000 < v < 80000:
         return from_excel(v).date().isoformat()
     s = str(v).strip()
     if s.isdigit() and 20000 < int(s) < 80000:
@@ -106,10 +106,11 @@ def parse_active(wb):
     if missing:
         warnings.append(f"Active sheet is missing expected columns: {', '.join(sorted(missing))}")
     rows, blank = [], 0
-    for r_idx, row in enumerate(ws.iter_rows(min_row=hdr_idx + 1, values_only=True), start=hdr_idx + 1):
+    for r_idx, cells in enumerate(ws.iter_rows(min_row=hdr_idx + 1), start=hdr_idx + 1):
         rec = {}
         for i, field in colmap.items():
-            v = row[i] if i < len(row) else None
+            cell = cells[i] if i < len(cells) else None
+            v = cell.value if cell is not None else None
             ctx = f"Active!row {r_idx}"
             if field == "hostname":
                 rec[field] = clean_hostname(v)
@@ -117,6 +118,9 @@ def parse_active(wb):
                 rec[field] = clean_ownership(v)
             elif field in ("created_date", "modified_date", "retired_date"):
                 rec[field] = clean_date(v, warnings, ctx)
+            elif field == "ticket_number":
+                link = cell.hyperlink.target if cell is not None and cell.hyperlink is not None else None
+                rec[field] = link.strip() if link and link.lower().startswith(("http://", "https://")) else clean_text(v)
             else:
                 rec[field] = clean_text(v)
         if not any(rec.values()):
@@ -166,7 +170,7 @@ def parse_stock(wb):
             category = "Non-stock"
             continue
         if qty in (None, ""):
-            continue  # notes/legend rows, not items
+            continue
         try:
             qty_i = int(float(qty))
         except (TypeError, ValueError):
@@ -208,7 +212,7 @@ def parse_frequent_buys(wb):
 
 def import_workbook(content: bytes, filename: str, username: str, source="upload",
                     do_workstations=True, do_stock=True, do_buys=True) -> dict:
-    wb = load_workbook(io.BytesIO(content), data_only=True)  # not read_only: hyperlinks needed
+    wb = load_workbook(io.BytesIO(content), data_only=True)
     summary = {"filename": filename, "warnings": []}
     ws_rows = stock_items = buys = None
     if do_workstations:

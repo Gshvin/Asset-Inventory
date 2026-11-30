@@ -13,31 +13,35 @@
   <form method="post" action="{{ '/workstations/' ~ ws.id if ws.id else '/workstations/new' }}" class="form">
     <input type="hidden" name="csrf" value="{{ csrf }}">
     <fieldset {{ 'disabled' if not can_edit }}>
+    {% if can_edit %}<p class="muted small"><span class="reqmark">*</span> Required</p>{% endif %}
     <div class="row2">
-      <label>Hostname <input name="hostname" value="{{ ws.hostname or '' }}" class="mono" placeholder="GSH#########" required></label>
-      <label>Tag Number <input name="tag_number" value="{{ ws.tag_number or '' }}" class="mono"></label>
+      <label><span class="req">Hostname</span> <input name="hostname" value="{{ ws.hostname or '' }}" class="mono" placeholder="GSH#########" required></label>
+      <label><span class="req">Tag Number</span> <input name="tag_number" value="{{ ws.tag_number or '' }}" class="mono" required></label>
     </div>
     <div class="row2">
-      <label>Ownership <select name="ownership"><option value="">—</option>
+      <label><span class="req">Ownership</span> <select name="ownership" required><option value="">— Select —</option>
           {% for o in ['Individual','Shared'] %}<option {{ 'selected' if ws.ownership == o }}>{{ o }}</option>{% endfor %}</select></label>
-      <label>Owner (name or username) <input name="owner" value="{{ ws.owner or '' }}"></label>
+      <label><span class="req">Owner (name or username)</span> <input name="owner" value="{{ ws.owner or '' }}" required></label>
     </div>
     <div class="row2">
-      <label>Department <input name="department" value="{{ ws.department or '' }}" list="deptlist"></label>
-      <label>Location <input name="location" value="{{ ws.location or '' }}"></label>
+      <label><span class="req">Department</span> <input name="department" value="{{ ws.department or '' }}" list="deptlist" required></label>
+      <label><span class="req">Location</span> <input name="location" value="{{ ws.location or '' }}" required></label>
     </div>
     <datalist id="deptlist">{% for k, label in depts %}<option value="{{ label }}">{% endfor %}</datalist>
     <div class="row2">
-      <label>Created Date <input type="date" name="created_date" value="{{ ws.created_date or '' }}"></label>
-      <label>Last Modified Date <input type="date" name="modified_date" value="{{ ws.modified_date or '' }}" {{ 'readonly' if ws.id }}>
+      <label><span class="req">Created Date</span> <input type="date" name="created_date" value="{{ ws.created_date or '' }}" required></label>
+      <label><span class="{{ '' if ws.id else 'req' }}">Last Modified Date</span>
+        <input type="date" name="modified_date" value="{{ ws.modified_date or '' }}" {{ 'readonly' if ws.id else 'required' }}>
         {% if ws.id %}<small class="muted">Set automatically when you save.</small>{% endif %}</label>
     </div>
     <div class="row2">
-      <label>Ticket Number <input name="ticket_number" value="{{ ws.ticket_number or '' }}" class="mono"></label>
+      <label>Ticket Number <small class="muted">(optional — paste the ticket link)</small>
+        <input name="ticket_number" value="{{ ws.ticket_number or '' }}" class="mono" placeholder="https://… or ticket #">
+        {% if ws.ticket_number %}<small>{{ ws.ticket_number | ticket }}</small>{% endif %}</label>
       {% if not ws.id %}<label>Replaces hostname <small class="muted">(optional — retires the old active record)</small>
         <input name="replaces_hostname" class="mono" placeholder="GSH#########"></label>{% endif %}
     </div>
-    <label>Notes <textarea name="notes" rows="3">{{ ws.notes or '' }}</textarea></label>
+    <label>Notes <small class="muted">(optional)</small> <textarea name="notes" rows="3">{{ ws.notes or '' }}</textarea></label>
     {% if can_edit %}<button class="btn">{{ 'Save changes' if ws.id else 'Add workstation' }}</button>{% endif %}
     </fieldset>
   </form>
@@ -66,9 +70,9 @@
   {% if related %}
   <section class="card">
     <h2>Same hostname or tag</h2>
-    <table class="tight"><thead><tr><th>Hostname</th><th>Tag</th><th>Owner</th><th>Created</th><th>Status</th></tr></thead>
+    <table class="tight"><thead><tr><th>Hostname</th><th>Tag</th><th>Owner</th><th>Created</th><th>Ticket</th><th>Status</th></tr></thead>
       <tbody>{% for r in related %}<tr><td class="mono"><a href="/workstations/{{ r.id }}">{{ r.hostname or '—' }}</a></td><td class="mono">{{ r.tag_number or '' }}</td>
-        <td>{{ r.owner or '' }}</td><td>{{ r.created_date or '' }}</td><td>{{ r.status }}</td></tr>{% endfor %}</tbody></table>
+        <td>{{ r.owner or '' }}</td><td>{{ r.created_date or '' }}</td><td class="mono">{{ r.ticket_number | ticket }}</td><td>{{ r.status }}</td></tr>{% endfor %}</tbody></table>
   </section>
   {% endif %}
   <section class="card">
@@ -78,7 +82,10 @@
       <li><span class="muted">{{ h.ts }}</span> <b title="{{ h.username }}">{{ h.actor_name or h.username }}</b> {{ h.action }}
         {% if h.ip %}<span class="muted small">from {{ h.ip }}</span>{% endif %}
         {% if h.action == 'update' and h.details_obj %}
-          <ul class="diff">{% for f, ch in h.details_obj.items() %}<li><code>{{ f }}</code>: <s>{{ ch[0] or '∅' }}</s> → {{ ch[1] or '∅' }}</li>{% endfor %}</ul>
+          <ul class="diff">{% for f, ch in h.details_obj.items() %}<li><code>{{ f }}</code>:
+            {% if f == 'ticket_number' %}<s>{{ (ch[0] | ticket) or '∅' }}</s> → {{ (ch[1] | ticket) or '∅' }}
+            {% else %}<s>{{ ch[0] or '∅' }}</s> → {{ ch[1] or '∅' }}{% endif %}</li>{% endfor %}</ul>
+        {% elif h.action == 'create' and h.details_obj and h.details_obj.ticket_number %}<div>Ticket: {{ h.details_obj.ticket_number | ticket }}</div>
         {% elif h.details_obj and h.details_obj.reason %}<div class="muted">{{ h.details_obj.reason }}</div>{% endif %}
       </li>
       {% else %}<li class="muted">No changes since the initial import{% if ws.sheet_row %} (sheet row {{ ws.sheet_row }}){% endif %}.</li>{% endfor %}

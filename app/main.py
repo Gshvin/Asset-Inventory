@@ -16,7 +16,7 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from starlette.middleware.sessions import SessionMiddleware
 
-from . import auth, db, exporter, importer, quality, saml
+from . import auth, db, exporter, importer, quality, saml, tickets
 
 logging.basicConfig(level=logging.INFO)
 log = logging.getLogger("asset-tracker")
@@ -30,9 +30,15 @@ SSO = saml.enabled()
 # Stored UTC timestamps that are shown to users in local time
 TS_KEYS = {"ts", "last_login", "created_at", "updated_at"}
 
+# Workstation form: everything is required except Ticket Number, Replaces hostname and Notes
+REQUIRED_FIELDS = {
+    "hostname": "Hostname", "tag_number": "Tag Number", "ownership": "Ownership",
+    "owner": "Owner (name or username)", "department": "Department", "location": "Location",
+    "created_date": "Created Date", "modified_date": "Last Modified Date",
+}
+
 
 def _localize(obj):
-    """Return a copy of obj with known timestamp fields converted from UTC to local time."""
     if isinstance(obj, dict):
         return {k: (db.to_local(v) if k in TS_KEYS else _localize(v)) for k, v in obj.items()}
     if isinstance(obj, list):
@@ -55,7 +61,6 @@ def _secret_key() -> str:
 
 
 async def _metadata_refresh_loop():
-    """Re-read Entra federation metadata every 12h so signing-certificate rollovers are picked up."""
     while True:
         await asyncio.sleep(12 * 3600)
         try:
@@ -91,6 +96,8 @@ app.add_middleware(
 )
 app.mount("/static", StaticFiles(directory=os.path.join(BASE, "static")), name="static")
 templates = Jinja2Templates(directory=os.path.join(BASE, "templates"))
+templates.env.filters["ticket"] = tickets.html
+templates.env.filters["ticket_url"] = tickets.url
 
 
 @app.middleware("http")
@@ -171,7 +178,7 @@ def require(request: Request, role: str = "viewer"):
 
 
 def render(request: Request, name: str, user=None, **ctx):
-    ctx = _localize(ctx)  # all displayed timestamps → local time
+    ctx = _localize(ctx)
     ctx.update(user=user, app_title=APP_TITLE, org_name=ORG_NAME, sso=SSO,
                csrf=csrf_token(request), flashes=request.session.pop("flash", []), path=request.url.path)
     return templates.TemplateResponse(request, name, ctx)
@@ -203,18 +210,26 @@ def department_options(conn):
     return sorted(((k, c.most_common(1)[0][0]) for k, c in counts.items()), key=lambda x: x[1].lower())
 
 
-def clean_form_ws(form) -> dict:
+def clean_form_ws(form, *, is_new: bool) -> dict:
     rec = {f: ((form.get(f) or "").strip() or None) for f in db.WS_FIELDS}
     if rec["hostname"]:
         rec["hostname"] = rec["hostname"].replace(" ", "").upper()
+    required = dict(REQUIRED_FIELDS)
+    if not is_new:
+        required.pop("modified_date")  # set automatically on save
+    missing = [label for f, label in required.items() if not rec[f]]
+    if missing:
+        raise HTTPException(400, "Required field(s) missing: " + ", ".join(missing) + ".")
     for f in ("created_date", "modified_date"):
         if rec[f]:
             try:
                 dt.date.fromisoformat(rec[f])
             except ValueError:
                 raise HTTPException(400, f"Invalid date for {f}: {rec[f]}")
-    if rec["ownership"] not in (None, "Individual", "Shared"):
+    if rec["ownership"] not in ("Individual", "Shared"):
         raise HTTPException(400, "Ownership must be Individual or Shared.")
+    if not tickets.valid(rec["ticket_number"]):
+        raise HTTPException(400, "Ticket Number must be a ticket number or a link starting with https://")
     return rec
 
 
@@ -488,11 +503,7 @@ def ws_new(request: Request):
 async def ws_create(request: Request):
     user = require(request, "editor")
     form = await form_checked(request)
-    rec = clean_form_ws(form)
-    if not rec["hostname"]:
-        raise HTTPException(400, "Hostname is required.")
-    rec["created_date"] = rec["created_date"] or db.today_iso()
-    rec["modified_date"] = rec["modified_date"] or rec["created_date"]
+    rec = clean_form_ws(form, is_new=True)
     replaces = (form.get("replaces_hostname") or "").replace(" ", "").upper()
     with db.get_db() as conn:
         cols = db.WS_FIELDS + ["status", "updated_at", "updated_by"]
@@ -526,7 +537,7 @@ def ws_detail(request: Request, ws_id: int):
         related = []
         if row["hostname"] or row["tag_number"]:
             related = [dict(r) for r in conn.execute(
-                "SELECT id, hostname, tag_number, owner, location, created_date, status FROM workstations "
+                "SELECT id, hostname, tag_number, owner, location, created_date, status, ticket_number FROM workstations "
                 "WHERE id!=? AND ((hostname=? AND hostname IS NOT NULL) OR (tag_number=? AND tag_number IS NOT NULL)) "
                 "ORDER BY created_date DESC", (ws_id, row["hostname"], row["tag_number"]))]
         depts = department_options(conn)
@@ -539,7 +550,7 @@ def ws_detail(request: Request, ws_id: int):
 async def ws_update(request: Request, ws_id: int):
     user = require(request, "editor")
     form = await form_checked(request)
-    rec = clean_form_ws(form)
+    rec = clean_form_ws(form, is_new=False)
     with db.get_db() as conn:
         old = conn.execute("SELECT * FROM workstations WHERE id=?", (ws_id,)).fetchone()
         if not old:
@@ -659,6 +670,8 @@ async def stock_adjust(request: Request, item_id: int):
     mode = form.get("mode")
     reason = (form.get("reason") or "").strip()
     ticket = (form.get("ticket") or "").strip() or None
+    if not tickets.valid(ticket):
+        raise HTTPException(400, "Ticket must be a ticket number or a link starting with https://")
     with db.get_db() as conn:
         item = conn.execute("SELECT * FROM stock_items WHERE id=?", (item_id,)).fetchone()
         if not item:
@@ -883,6 +896,8 @@ def export_csv(request: Request):
     with db.get_db() as conn:
         rows, *_ = query_workstations(conn, dict(request.query_params), paginate=False)
         db.audit(conn, user["username"], "export", None, "workstations_csv", {"rows": len(rows), "filters": dict(request.query_params)})
+    for r in rows:  # CSV can't hold hyperlinks: export the full ticket URL so it stays clickable in Excel
+        r["ticket_number"] = tickets.url(r["ticket_number"]) or r["ticket_number"]
     return Response(exporter.workstations_csv(rows), media_type="text/csv",
                     headers={"Content-Disposition": f'attachment; filename="workstations-{db.today_iso()}.csv"'})
 
@@ -942,6 +957,8 @@ def activity(request: Request):
             r["details_obj"] = json.loads(r["details"]) if r["details"] else None
         except ValueError:
             r["details_obj"] = None
+        d = r["details_obj"] if isinstance(r["details_obj"], dict) else {}
+        r["ticket"] = d.get("ticket") or (d.get("ticket_number") if not isinstance(d.get("ticket_number"), list) else None)
     return render(request, "activity.html", user, rows=rows, p=p, types=AUDIT_TYPES,
                   qs=urllib.parse.urlencode({k: v for k, v in p.items() if v}))
 
@@ -1029,12 +1046,18 @@ def api_auth(request: Request):
     return u
 
 
+def _with_ticket_url(rows):
+    for r in rows:
+        r["ticket_url"] = tickets.url(r.get("ticket_number"))
+    return rows
+
+
 @app.get("/api/workstations")
 def api_workstations(request: Request):
     api_auth(request)
     with db.get_db() as conn:
         rows, total, *_ = query_workstations(conn, dict(request.query_params), paginate=False)
-    return {"total": total, "items": _localize(rows)}
+    return {"total": total, "items": _localize(_with_ticket_url(rows))}
 
 
 @app.get("/api/lookup")
@@ -1047,7 +1070,7 @@ def api_lookup(request: Request, hostname: str = "", tag: str = ""):
             "SELECT * FROM workstations WHERE (?!='' AND hostname=?) OR (?!='' AND tag_number=?) "
             "ORDER BY status='Active' DESC, created_date DESC",
             (hostname, hostname.replace(" ", "").upper(), tag, tag.strip()))]
-    return {"count": len(rows), "items": _localize(rows)}
+    return {"count": len(rows), "items": _localize(_with_ticket_url(rows))}
 
 
 @app.get("/api/stock")

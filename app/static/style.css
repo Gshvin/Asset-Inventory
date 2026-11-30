@@ -118,3 +118,11 @@ aside form + form { margin-top: 10px; }
 .delta { font-weight: 700; margin-left: 2px; }
 .delta.up { color: var(--red); } .delta.down { color: var(--green); }
 .chip.zero { opacity: .55; }
+
+/* Required fields + ticket links */
+.req::after, .reqmark { content: " *"; color: var(--red); font-weight: 700; }
+.reqmark::after { content: none; }
+.form input:invalid:not(:placeholder-shown), .form select:invalid:focus { border-color: var(--red); }
+a.ticket { font-weight: 600; white-space: nowrap; }
+a.ticket:hover { text-decoration: underline; }
+.ticketin { width: 150px; }

@@ -1,6 +1,8 @@
-"""Data-quality checks for the active workstation list."""
+"""Data-quality checks for the active workstation list (recomputed from the database on every page load)."""
 import re
 from collections import defaultdict
+
+from . import tickets
 
 HOST_RE = re.compile(r"^GSH\d{9}$")
 STILL_WIN10_RE = re.compile(r"still\s+(on\s+)?win(dows)?\s*10", re.I)
@@ -17,7 +19,10 @@ CHECKS = {
     "Missing owner": ("low", "Owner (name or username) is blank."),
     "Missing created date": ("low", "Created Date is blank."),
     "Modified before created": ("low", "Last Modified Date is earlier than Created Date."),
-    "Ticket number not numeric": ("low", "Ticket Number contains text (e.g., a hostname or note)."),
+    "Ticket number not numeric": ("low", "Ticket Number is neither a ticket number nor a ticket link."),
+    # added later — kept at the end so the Data Quality change counters stay aligned
+    "Missing department": ("medium", "Record has no department."),
+    "Missing ownership": ("medium", "Ownership (Individual/Shared) is blank."),
 }
 
 
@@ -43,15 +48,18 @@ def find_issues(rows):
             by_tag[t].append(r)
         if not r["location"]:
             issues.append(_issue("Missing location", r))
+        if not r["department"]:
+            issues.append(_issue("Missing department", r))
+        if not r["ownership"]:
+            issues.append(_issue("Missing ownership", r))
         if not r["owner"]:
             issues.append(_issue("Missing owner", r))
         if not r["created_date"]:
             issues.append(_issue("Missing created date", r))
         elif r["modified_date"] and r["modified_date"] < r["created_date"]:
             issues.append(_issue("Modified before created", r, f"{r['created_date']} → {r['modified_date']}"))
-        tk = r["ticket_number"]
-        if tk and not tk.isdigit() and tk.upper() != "N/A":
-            issues.append(_issue("Ticket number not numeric", r, tk))
+        if not tickets.valid(r["ticket_number"]):
+            issues.append(_issue("Ticket number not numeric", r, r["ticket_number"]))
         if r["notes"] and STILL_WIN10_RE.search(r["notes"]):
             issues.append(_issue("Still on Windows 10", r, r["notes"]))
     dup_groups = []

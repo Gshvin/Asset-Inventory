@@ -21,8 +21,15 @@
     <td>{% if a.action in ('login_failed','sso_login_rejected','sso_login_denied','breakglass_login','imports_unlocked','delete') %}<span class="badge high">{{ a.action }}</span>{% else %}{{ a.action }}{% endif %}</td>
     <td>{% if a.entity == 'workstation' and a.entity_id %}<a href="/workstations/{{ a.entity_id }}">#{{ a.entity_id }}</a>{% elif a.entity_id %}#{{ a.entity_id }}{% endif %}</td>
     <td class="small">{% if a.action == 'update' and a.details_obj is mapping %}
-        {% for f, ch in a.details_obj.items() %}{% if ch is sequence and ch is not string and ch|length == 2 %}<div><code>{{ f }}</code>: <s>{{ ch[0] if ch[0] is not none else '∅' }}</s> → {{ ch[1] if ch[1] is not none else '∅' }}</div>{% else %}<div><code>{{ f }}</code>: {{ ch }}</div>{% endif %}{% endfor %}
-      {% else %}<span class="notes mono" title="{{ a.details or '' }}">{{ (a.details or '')[:160] }}</span>{% endif %}</td></tr>
+        {% for f, ch in a.details_obj.items() %}{% if ch is sequence and ch is not string and ch|length == 2 %}
+          <div><code>{{ f }}</code>:
+          {% if f == 'ticket_number' %}<s>{{ (ch[0] | ticket) or '∅' }}</s> → {{ (ch[1] | ticket) or '∅' }}
+          {% else %}<s>{{ ch[0] if ch[0] is not none else '∅' }}</s> → {{ ch[1] if ch[1] is not none else '∅' }}{% endif %}</div>
+        {% else %}<div><code>{{ f }}</code>: {{ ch }}</div>{% endif %}{% endfor %}
+      {% else %}
+        {% if a.ticket %}<div>Ticket: {{ a.ticket | ticket }}</div>{% endif %}
+        <span class="notes mono" title="{{ a.details or '' }}">{{ (a.details or '')[:160] }}</span>
+      {% endif %}</td></tr>
   {% else %}<tr><td colspan="7" class="muted center">No matching events.</td></tr>{% endfor %}</tbody>
 </table></div>
 </section>

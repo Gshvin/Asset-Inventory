@@ -7,6 +7,8 @@ from openpyxl import Workbook
 from openpyxl.styles import Alignment, Font, PatternFill
 from openpyxl.utils import get_column_letter
 
+from . import tickets
+
 WS_HEADERS = [
     ("Hostname", "hostname"), ("Tag Number", "tag_number"), ("Ownership", "ownership"),
     ("Owner (name or username)", "owner"), ("Department", "department"), ("Location", "location"),
@@ -21,6 +23,7 @@ DATE_FIELDS = {"created_date", "modified_date", "retired_date"}
 HDR_FONT = Font(name="Arial", bold=True, color="FFFFFF")
 HDR_FILL = PatternFill("solid", fgColor="4472C4")
 BODY_FONT = Font(name="Arial", size=10)
+LINK_FONT = Font(name="Arial", size=10, color="467886", underline="single")
 LOW_FILL = PatternFill("solid", fgColor="FFC7CE")
 
 
@@ -30,7 +33,7 @@ def _csv(headers, rows) -> bytes:
     w.writerow([h for h, _ in headers])
     for r in rows:
         w.writerow(["" if r.get(f) is None else r.get(f) for _, f in headers])
-    return ("\ufeff" + buf.getvalue()).encode("utf-8")  # BOM so Excel opens UTF-8 cleanly
+    return ("\ufeff" + buf.getvalue()).encode("utf-8")
 
 
 def workstations_csv(rows) -> bytes:
@@ -61,11 +64,17 @@ def full_workbook(ws_rows, stock_rows, buy_rows) -> bytes:
     ws = wb.active
     ws.title = "Active"
     ws.append([h for h, _ in WS_HEADERS])
+    ticket_col = [f for _, f in WS_HEADERS].index("ticket_number") + 1
     for r in ws_rows:
         ws.append([_to_date(r[f]) if f in DATE_FIELDS else r[f] for _, f in WS_HEADERS])
+        link = tickets.url(r["ticket_number"])
+        if link:
+            cell = ws.cell(row=ws.max_row, column=ticket_col)
+            cell.value = tickets.label(r["ticket_number"]).lstrip("#") if tickets.is_url(r["ticket_number"]) else r["ticket_number"]
+            cell.hyperlink = link
     for row in ws.iter_rows(min_row=2):
         for cell in row:
-            cell.font = BODY_FONT
+            cell.font = LINK_FONT if cell.hyperlink else BODY_FONT
             if isinstance(cell.value, dt.date):
                 cell.number_format = "mm/dd/yyyy"
     _style_header(ws, len(WS_HEADERS))
@@ -96,7 +105,7 @@ def full_workbook(ws_rows, stock_rows, buy_rows) -> bytes:
             fb.cell(row=fb.max_row, column=2).hyperlink = b["url"]
     for row in fb.iter_rows(min_row=2):
         for cell in row:
-            cell.font = Font(name="Arial", size=10, color="467886", underline="single") if cell.hyperlink else BODY_FONT
+            cell.font = LINK_FONT if cell.hyperlink else BODY_FONT
     _style_header(fb, 3)
     for col, wdt in zip("ABC", (14, 70, 40)):
         fb.column_dimensions[col].width = wdt

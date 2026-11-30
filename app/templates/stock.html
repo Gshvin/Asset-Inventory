@@ -22,7 +22,7 @@
             <input type="hidden" name="csrf" value="{{ csrf }}">
             <input type="number" name="qty" value="1" min="0" aria-label="Quantity">
             <select name="mode" aria-label="Adjustment type"><option value="remove">− Issue</option><option value="add">+ Receive</option><option value="set">= Recount</option></select>
-            <input name="ticket" placeholder="Ticket #" class="mono short" aria-label="Ticket">
+            <input name="ticket" placeholder="Ticket link or #" class="mono ticketin" aria-label="Ticket">
             <input name="reason" placeholder="Reason / note" aria-label="Reason">
             <button class="btn small">Apply</button></form></td>
         <td><button type="button" class="link small" data-toggle="edit-{{ s.id }}">Edit</button></td>
@@ -67,7 +67,7 @@
     <thead><tr><th>When</th><th>Who</th><th>Device</th><th class="num">Δ</th><th class="num">New</th><th>Reason</th><th>Ticket</th></tr></thead>
     <tbody>{% for l in logs %}<tr><td class="nowrap muted">{{ l.ts }}</td><td title="{{ l.username }}">{{ l.display_name or l.username }}</td><td>{{ l.device }}</td>
       <td class="num {{ 'neg' if l.delta < 0 else 'pos' }}">{{ '%+d'|format(l.delta) }}</td><td class="num">{{ l.new_qty }}</td>
-      <td>{{ l.reason or '' }}</td><td class="mono">{{ l.ticket or '' }}</td></tr>
+      <td>{{ l.reason or '' }}</td><td class="mono nowrap">{{ l.ticket | ticket }}</td></tr>
     {% else %}<tr><td colspan="7" class="muted">No movements yet.</td></tr>{% endfor %}</tbody>
   </table>
 </section>
