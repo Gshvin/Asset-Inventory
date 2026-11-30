@@ -3,11 +3,12 @@ services:
     build:
       context: .
       dockerfile: Dockerfile
-    #image: gsh/asset-tracker:latest
     pull_policy: build
     container_name: asset-tracker
     restart: unless-stopped
     env_file: stack.env
+    environment:
+      - TZ=America/Indiana/Vincennes
     ports:
       - "8081:8080"
     volumes:

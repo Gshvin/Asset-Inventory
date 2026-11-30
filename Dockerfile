@@ -10,10 +10,10 @@ RUN pip install --no-cache-dir --upgrade pip setuptools wheel \
 
 FROM python:3.12-slim-bookworm
 RUN apt-get update && apt-get install -y --no-install-recommends \
-      libxml2 libxslt1.1 libxmlsec1 libxmlsec1-openssl \
+      libxml2 libxslt1.1 libxmlsec1 libxmlsec1-openssl tzdata \
  && rm -rf /var/lib/apt/lists/*
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 DATA_DIR=/data PORT=8080 \
-    FORWARDED_ALLOW_IPS=127.0.0.1
+    FORWARDED_ALLOW_IPS=127.0.0.1 TZ=America/Indiana/Vincennes
 WORKDIR /app
 COPY --from=build /wheels /wheels
 COPY requirements.txt .
