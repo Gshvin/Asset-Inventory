@@ -1,6 +1,12 @@
 {% extends "base.html" %}
 {% block content %}
-<div class="pagehead"><h1>Data Quality <small>{{ total }} issue(s) across active records</small></h1></div>
+<div class="pagehead">
+  <h1>Data Quality <small>{{ total }} issue(s) across active records</small></h1>
+  <div class="actions">
+    <span class="muted small">Checked {{ checked_at }}</span>
+    <a class="btn ghost" href="/quality{{ '?kind=' ~ kind|urlencode if kind }}">↻ Refresh</a>
+  </div>
+</div>
 <section class="card">
   <div class="chips">
     <a class="chip {{ 'on' if not kind }}" href="/quality">All <b>{{ total }}</b></a>

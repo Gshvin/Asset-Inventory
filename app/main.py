@@ -92,7 +92,8 @@ async def request_context(request: Request, call_next):
     resp.headers["Content-Security-Policy"] = (
         "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; "
         "frame-ancestors 'none'; form-action 'self' https://login.microsoftonline.com")
-    if request.url.path.startswith(("/workstations", "/api", "/export", "/activity", "/users")):
+    # Live inventory: never serve pages/data from browser cache (static CSS/JS may still be cached)
+    if not request.url.path.startswith("/static"):
         resp.headers["Cache-Control"] = "no-store"
     return resp
 
@@ -592,7 +593,7 @@ def quality_page(request: Request, kind: str = ""):
     counts = Counter(i["kind"] for i in issues)
     shown = [i for i in issues if not kind or i["kind"] == kind]
     return render(request, "quality.html", user, issues=shown[:1000], counts=counts, checks=quality.CHECKS,
-                  kind=kind, dup_groups=dup_groups, total=len(issues))
+                  kind=kind, dup_groups=dup_groups, total=len(issues), checked_at=db.now_iso())
 
 
 @app.post("/quality/resolve-duplicate")
