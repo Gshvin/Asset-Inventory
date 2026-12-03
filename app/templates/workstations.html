@@ -48,9 +48,9 @@
     {% set fl = flags.get(r.id) %}
     <tr class="{{ 'retired' if r.status == 'Retired' }} {{ ('flaggedrow overdue' if fl.overdue else 'flaggedrow') if fl }}" data-href="/workstations/{{ r.id }}">
       <td class="mono">
-        {% if fl %}<span class="flagmark {{ 'overdue' if fl.overdue }}" title="Flagged: {{ fl.reason }}{% if fl.follow_up %} (follow up by {{ fl.follow_up }}){% endif %}">⚑</span>{% endif %}
+        {% if fl %}<span class="flagmark {{ 'overdue' if fl.overdue }}" title="Flagged — {{ fl.category }}: {{ fl.reason }}{% if fl.follow_up %} (follow up by {{ fl.follow_up }}){% endif %}">⚑</span>{% endif %}
         <a href="/workstations/{{ r.id }}">{{ r.hostname or '—' }}</a>
-        {% for i in iss if i.severity == 'high' %}<span class="badge high" title="{{ i.kind }}: {{ i.detail }}">!</span>{% endfor %}
+        {% for i in iss if i.severity == 'high' and not i.manual %}<span class="badge high" title="{{ i.kind }}: {{ i.detail }}">!</span>{% endfor %}
         {% if r.status == 'Retired' %}<span class="badge muted">retired</span>{% endif %}</td>
       <td class="mono">{{ r.tag_number or '' }}</td><td>{{ r.ownership or '' }}</td><td>{{ r.owner or '' }}</td>
       <td>{{ r.department or '' }}</td><td>{{ r.location or '' }}</td>

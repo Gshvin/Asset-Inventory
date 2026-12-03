@@ -159,3 +159,10 @@ a.flaglink { color: var(--flag); font-weight: 600; text-transform: none; letter-
 .kpi.flagkpi.warn { border-left-color: var(--red); }
 .flaglist { border-top: 3px solid var(--flag); }
 tr.overduerow td { background: var(--red-soft); }
+
+/* Flag categories */
+.manualchips { margin-top: 8px; padding-top: 8px; border-top: 1px dashed var(--line); align-items: center; }
+.chiplabel { font-size: 12px; color: #92400e; font-weight: 600; margin-right: 2px; }
+.chip.mini { font-size: 11px; padding: 1px 8px; display: inline-block; margin: 0 3px 3px 0; }
+.flagtitle a.flagcat { color: inherit; text-decoration: underline; }
+.detected { margin: 0 0 8px; color: var(--muted); }

@@ -96,6 +96,7 @@ MIGRATIONS = [
     ("audit_log", "actor_name", "TEXT"),
     ("audit_log", "ip", "TEXT"),
     ("audit_log", "user_agent", "TEXT"),
+    ("ws_flags", "category", "TEXT"),
 ]
 
 POST_MIGRATION = """
@@ -112,14 +113,11 @@ WS_FIELDS = ["hostname", "tag_number", "ownership", "owner", "department", "loca
              "created_date", "modified_date", "notes", "ticket_number"]
 
 
-# ------------------------------------------------------------------ time helpers
 def now_iso() -> str:
-    """Current time in UTC, for storage. Independent of the container's TZ."""
     return dt.datetime.now(dt.timezone.utc).strftime(TS_FMT)
 
 
 def today_iso() -> str:
-    """Today's date in local time (for Created/Modified/Retired/Follow-up dates)."""
     return dt.datetime.now(LOCAL_TZ).date().isoformat()
 
 
@@ -128,7 +126,6 @@ def local_now_str() -> str:
 
 
 def to_local(value):
-    """Convert a stored UTC timestamp string to local time. Other values are returned unchanged."""
     if not isinstance(value, str) or len(value) < 19:
         return value
     try:
@@ -149,7 +146,6 @@ def local_date_to_utc(date_str: str, end_of_day=False) -> str | None:
     return local.astimezone(dt.timezone.utc).strftime(TS_FMT)
 
 
-# ------------------------------------------------------------------ db
 def _connect() -> sqlite3.Connection:
     conn = sqlite3.connect(DB_PATH, timeout=30)
     conn.row_factory = sqlite3.Row

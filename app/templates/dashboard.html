@@ -24,11 +24,12 @@
 <section class="card flaglist">
   <h2>⚑ Flagged workstations <small>{{ kpi.flagged }} open{% if kpi.flagged_overdue %} · {{ kpi.flagged_overdue }} past follow-up{% endif %}</small></h2>
   <table class="tight">
-    <thead><tr><th>Hostname</th><th>Tag</th><th>Department</th><th>Reason</th><th>Flagged by</th><th>Follow up</th><th>Ticket</th></tr></thead>
+    <thead><tr><th>Hostname</th><th>Tag</th><th>Category</th><th>Reason</th><th>Flagged by</th><th>Follow up</th><th>Ticket</th></tr></thead>
     <tbody>{% for f in flagged %}
       <tr class="{{ 'overduerow' if f.overdue }}">
         <td class="mono"><a href="/workstations/{{ f.ws_id }}">{{ f.hostname or '—' }}</a>{% if f.ws_status == 'Retired' %} <span class="badge muted">retired</span>{% endif %}</td>
-        <td class="mono">{{ f.tag_number or '' }}</td><td>{{ f.department or '' }}</td>
+        <td class="mono">{{ f.tag_number or '' }}</td>
+        <td class="nowrap"><a class="chip mini" href="/quality?kind={{ f.category|urlencode }}">{{ f.category }}</a></td>
         <td class="notes" title="{{ f.reason }}">{{ f.reason }}</td>
         <td class="nowrap small">{{ f.flagged_by_name or f.flagged_by }}<div class="muted">{{ (f.flagged_at or '')[:10] }}</div></td>
         <td class="nowrap">{% if f.follow_up %}<span class="{{ 'neg' if f.overdue }}">{{ f.follow_up }}{% if f.overdue %} (overdue){% endif %}</span>{% else %}<span class="muted">—</span>{% endif %}</td>

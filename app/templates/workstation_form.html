@@ -13,7 +13,7 @@
 <div class="flagbanner {{ 'overdue' if flag.overdue }}" id="flag">
   <div class="flagicon" aria-hidden="true">⚑</div>
   <div class="flagbody">
-    <div class="flagtitle">Flagged{% if flag.overdue %} — follow-up overdue{% endif %}</div>
+    <div class="flagtitle">Flagged · <a class="flagcat" href="/quality?kind={{ flag.category|urlencode }}">{{ flag.category }}</a>{% if flag.overdue %} — follow-up overdue{% endif %}</div>
     <div class="flagreason">{{ flag.reason }}</div>
     <div class="small muted">
       by {{ flag.flagged_by_name or flag.flagged_by }} on {{ flag.flagged_at }}
@@ -21,8 +21,8 @@
       {% if flag.follow_up %} · follow up by <b class="{{ 'neg' if flag.overdue }}">{{ flag.follow_up }}</b>{% endif %}
       {% if flag.ticket %} · ticket {{ flag.ticket | ticket }}{% endif %}
     </div>
-    {% if ws.status == 'Active' and not ws_issues %}
-      <div class="flagresolved">✔ No Data Quality issues remain on this record. If the work is done, clear the flag.</div>
+    {% if ws.status == 'Active' and flag.category not in issue_kinds and flag.category in (categories['Data Quality issue types']) %}
+      <div class="flagresolved">✔ The “{{ flag.category }}” check no longer finds a problem on this record. If the work is done, clear the flag.</div>
     {% endif %}
   </div>
 </div>
@@ -72,10 +72,20 @@
   {% if can_edit %}
   <section class="card flagcard" {% if not flag %}id="flag"{% endif %}>
     <h2>⚑ {{ 'Update flag' if flag else 'Flag this workstation' }}</h2>
-    {% if not flag %}<p class="muted small">Mark this record as a known problem you're tracking. It will be highlighted in the list, and its Data Quality issues will show as acknowledged.</p>{% endif %}
+    {% if not flag %}<p class="muted small">Pick the issue category. The record is listed under that category on the Data Quality page and highlighted until the flag is cleared.</p>{% endif %}
+    {% if issue_kinds %}<p class="small detected">Detected on this record: {% for k in issue_kinds %}<a href="/quality?kind={{ k|urlencode }}" class="chip mini">{{ k }}</a>{% endfor %}</p>{% endif %}
     <form method="post" action="/workstations/{{ ws.id }}/flag" class="form compact">
       <input type="hidden" name="csrf" value="{{ csrf }}">
-      <label><span class="req">Reason</span> <textarea name="reason" rows="2" required placeholder="e.g., Duplicate hostname — waiting on Jared to confirm which PC is at 4CTE">{{ flag.reason if flag else '' }}</textarea></label>
+      <label><span class="req">Category</span>
+        <select name="category" required>
+          <option value="">— Select a category —</option>
+          {% for group, cats in categories.items() %}
+          <optgroup label="{{ group }}">
+            {% for c in cats %}<option value="{{ c }}" {{ 'selected' if flag_cat == c }}>{{ c }}{% if c in issue_kinds %} (detected){% endif %}</option>{% endfor %}
+          </optgroup>
+          {% endfor %}
+        </select></label>
+      <label><span class="req">Reason / notes</span> <textarea name="reason" rows="2" required placeholder="e.g., Waiting on Jared to confirm which PC is physically at 4CTE">{{ flag.reason if flag else '' }}</textarea></label>
       <div class="row2">
         <label>Ticket <small class="muted">(optional)</small> <input name="ticket" value="{{ flag.ticket if flag and flag.ticket else '' }}" class="mono" placeholder="https://… or #"></label>
         <label>Follow up by <small class="muted">(optional)</small> <input type="date" name="follow_up" value="{{ flag.follow_up if flag and flag.follow_up else '' }}"></label>
@@ -135,7 +145,7 @@
     <h2>Past flags</h2>
     <ul class="feed">
       {% for f in flag_history %}
-      <li><b>{{ f.reason }}</b>
+      <li>{% if f.category %}<span class="chip mini">{{ f.category }}</span> {% endif %}<b>{{ f.reason }}</b>
         <div class="small muted">Flagged {{ f.flagged_at }} by {{ f.flagged_by_name or f.flagged_by }} · cleared {{ f.cleared_at }} by {{ f.cleared_by_name or f.cleared_by }}</div>
         {% if f.resolution %}<div class="small">Resolution: {{ f.resolution }}</div>{% endif %}
         {% if f.ticket %}<div class="small">Ticket: {{ f.ticket | ticket }}</div>{% endif %}
@@ -149,7 +159,7 @@
     <ul class="feed">
       {% for h in history %}
       <li><span class="muted">{{ h.ts }}</span> <b title="{{ h.username }}">{{ h.actor_name or h.username }}</b>
-        {% if h.action == 'flag_set' %}<span class="flagmark">⚑</span> flagged
+        {% if h.action == 'flag_set' %}<span class="flagmark">⚑</span> flagged{% if h.details_obj and h.details_obj.category %} as <b>{{ h.details_obj.category }}</b>{% endif %}
         {% elif h.action == 'flag_updated' %}<span class="flagmark">⚑</span> updated flag
         {% elif h.action == 'flag_cleared' %}cleared flag
         {% else %}{{ h.action }}{% endif %}
@@ -159,6 +169,7 @@
             {% if f == 'ticket_number' %}<s>{{ (ch[0] | ticket) or '∅' }}</s> → {{ (ch[1] | ticket) or '∅' }}
             {% else %}<s>{{ ch[0] or '∅' }}</s> → {{ ch[1] or '∅' }}{% endif %}</li>{% endfor %}</ul>
         {% elif h.action == 'create' and h.details_obj and h.details_obj.ticket_number %}<div>Ticket: {{ h.details_obj.ticket_number | ticket }}</div>
+        {% elif h.action == 'flag_set' and h.details_obj %}<div class="muted">{{ h.details_obj.reason }}</div>
         {% elif h.action == 'flag_cleared' and h.details_obj %}<div class="muted">{{ h.details_obj.resolution }}</div>
         {% elif h.action == 'flag_updated' and h.details_obj %}
           <ul class="diff">{% for f, ch in h.details_obj.items() if f != 'via_group_of' %}<li><code>{{ f }}</code>: <s>{{ ch[0] or '∅' }}</s> → {{ ch[1] or '∅' }}</li>{% endfor %}</ul>

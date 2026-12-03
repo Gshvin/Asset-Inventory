@@ -248,17 +248,23 @@ def active_flags(conn) -> dict:
     for r in conn.execute("SELECT * FROM ws_flags WHERE active=1"):
         f = dict(r)
         f["overdue"] = bool(f["follow_up"] and f["follow_up"] < today)
+        f["category"] = f.get("category") or "Other"
         out[f["ws_id"]] = f
     return out
 
 
 def _same_host_active(conn, ws_id):
-    """Other active records sharing this workstation's hostname (a duplicate group)."""
     row = conn.execute("SELECT hostname FROM workstations WHERE id=?", (ws_id,)).fetchone()
     if not row or not row["hostname"]:
         return []
     return [r["id"] for r in conn.execute(
         "SELECT id FROM workstations WHERE status='Active' AND hostname=? AND id!=?", (row["hostname"], ws_id))]
+
+
+def category_groups():
+    """For the flag form's category picker."""
+    return {"Data Quality issue types": quality.AUTO_CHECKS,
+            "Other categories": [k for k in quality.CHECKS if k in quality.MANUAL_ONLY]}
 
 
 # ------------------------------------------------------------------ auth routes
@@ -427,7 +433,7 @@ def dashboard(request: Request):
                 f.update(hostname=r["hostname"], tag_number=r["tag_number"], department=r["department"], ws_status=r["status"])
                 flagged.append(f)
     flagged.sort(key=lambda f: (not f["overdue"], f["follow_up"] or "9999", f["hostname"] or ""))
-    issues, _ = quality.find_issues(rows)
+    issues, _ = quality.find_issues(rows, flags)
     d30 = (today - dt.timedelta(days=30)).isoformat()
     d7 = (today - dt.timedelta(days=7)).isoformat()
     months = []
@@ -520,8 +526,8 @@ def workstations(request: Request):
     with db.get_db() as conn:
         rows, total, page, per, sort, direction = query_workstations(conn, params)
         depts = department_options(conn)
-        issues, _ = quality.find_issues(active_rows(conn))
         flags = active_flags(conn)
+        issues, _ = quality.find_issues(active_rows(conn), flags)
     pages = max((total + per - 1) // per, 1)
     base_q = {k: v for k, v in params.items() if k != "page" and v}
     return render(request, "workstations.html", user, rows=rows, total=total, page=page, pages=pages, per=per,
@@ -537,7 +543,8 @@ def ws_new(request: Request):
     blank = {f: None for f in db.WS_FIELDS}
     blank.update(created_date=db.today_iso(), modified_date=db.today_iso(), id=None, status="Active")
     return render(request, "workstation_form.html", user, ws=blank, depts=depts, history=[], related=[],
-                  flag=None, flag_history=[], ws_issues=[], group_ids=[])
+                  flag=None, flag_history=[], ws_issues=[], group_ids=[], categories=category_groups(),
+                  checks=quality.CHECKS, flag_cat=None)
 
 
 @app.post("/workstations/new")
@@ -567,7 +574,7 @@ async def ws_create(request: Request):
 
 
 @app.get("/workstations/{ws_id}")
-def ws_detail(request: Request, ws_id: int):
+def ws_detail(request: Request, ws_id: int, flag_cat: str = ""):
     user = require(request)
     with db.get_db() as conn:
         row = conn.execute("SELECT * FROM workstations WHERE id=?", (ws_id,)).fetchone()
@@ -585,16 +592,23 @@ def ws_detail(request: Request, ws_id: int):
         flags = active_flags(conn)
         flag_history = [dict(f) for f in conn.execute(
             "SELECT * FROM ws_flags WHERE ws_id=? AND active=0 ORDER BY id DESC", (ws_id,))]
-        issues, _ = quality.find_issues(active_rows(conn))
+        auto_issues, _ = quality.find_issues(active_rows(conn))  # automatic checks only
         group_ids = _same_host_active(conn, ws_id) if row["status"] == "Active" else []
     for h in history:
         h["details_obj"] = json.loads(h["details"]) if h["details"] else None
     for r in related:
         r["flagged"] = r["id"] in flags
-    ws_issues = [i for i in issues if i["id"] == ws_id]
+    ws_issues = [i for i in auto_issues if i["id"] == ws_id]
+    flag = flags.get(ws_id)
+    # Category picker default: link from Data Quality > existing flag > the record's only detected issue
+    if flag_cat not in quality.CHECKS:
+        flag_cat = None
+    kinds = sorted({i["kind"] for i in ws_issues})
+    default_cat = flag_cat or (flag["category"] if flag else None) or (kinds[0] if len(kinds) == 1 else None)
     return render(request, "workstation_form.html", user, ws=dict(row), depts=depts, history=history, related=related,
-                  flag=flags.get(ws_id), flag_history=flag_history, ws_issues=ws_issues,
-                  group_ids=group_ids, group_flagged=sum(1 for g in group_ids if g in flags))
+                  flag=flag, flag_history=flag_history, ws_issues=ws_issues, issue_kinds=kinds,
+                  group_ids=group_ids, group_flagged=sum(1 for g in group_ids if g in flags),
+                  categories=category_groups(), checks=quality.CHECKS, flag_cat=default_cat)
 
 
 @app.post("/workstations/{ws_id}")
@@ -620,12 +634,15 @@ async def ws_update(request: Request, ws_id: int):
 
 @app.post("/workstations/{ws_id}/flag")
 async def ws_flag(request: Request, ws_id: int):
-    """Set or update the warning flag. Applies to the whole duplicate-hostname group by default."""
+    """Set or update the warning flag. Applies to the whole duplicate-hostname group when checked."""
     user = require(request, "editor")
     form = await form_checked(request)
+    category = (form.get("category") or "").strip()
     reason = (form.get("reason") or "").strip()
     ticket = (form.get("ticket") or "").strip() or None
     follow_up = (form.get("follow_up") or "").strip() or None
+    if category not in quality.CHECKS:
+        raise HTTPException(400, "Choose a category for the flag.")
     if not reason:
         raise HTTPException(400, "A reason is required to flag a workstation.")
     if not tickets.valid(ticket):
@@ -643,29 +660,31 @@ async def ws_flag(request: Request, ws_id: int):
         created = updated = 0
         for tid in targets:
             cur = conn.execute("SELECT * FROM ws_flags WHERE ws_id=? AND active=1", (tid,)).fetchone()
-            via = None if tid == ws_id else {"via_group_of": ws_id}
+            via = {} if tid == ws_id else {"via_group_of": ws_id}
+            new_vals = (("category", category), ("reason", reason), ("ticket", ticket), ("follow_up", follow_up))
             if cur:
-                changes = {k: [cur[k], v] for k, v in (("reason", reason), ("ticket", ticket), ("follow_up", follow_up))
-                           if (cur[k] or None) != v}
+                changes = {k: [cur[k], v] for k, v in new_vals if (cur[k] or None) != v}
                 if not changes:
                     continue
-                conn.execute("UPDATE ws_flags SET reason=?, ticket=?, follow_up=?, updated_at=?, updated_by=? WHERE id=?",
-                             (reason, ticket, follow_up, now, user["username"], cur["id"]))
-                db.audit(conn, user["username"], "workstation", tid, "flag_updated", {**changes, **(via or {})})
+                conn.execute("UPDATE ws_flags SET category=?, reason=?, ticket=?, follow_up=?, updated_at=?, updated_by=? WHERE id=?",
+                             (category, reason, ticket, follow_up, now, user["username"], cur["id"]))
+                db.audit(conn, user["username"], "workstation", tid, "flag_updated", {**changes, **via})
                 updated += 1
             else:
-                conn.execute("INSERT INTO ws_flags(ws_id, reason, ticket, follow_up, flagged_at, flagged_by, flagged_by_name, active) "
-                             "VALUES(?,?,?,?,?,?,?,1)", (tid, reason, ticket, follow_up, now, user["username"], user["name"]))
+                conn.execute("INSERT INTO ws_flags(ws_id, category, reason, ticket, follow_up, flagged_at, flagged_by, flagged_by_name, active) "
+                             "VALUES(?,?,?,?,?,?,?,?,1)",
+                             (tid, category, reason, ticket, follow_up, now, user["username"], user["name"]))
                 db.audit(conn, user["username"], "workstation", tid, "flag_set",
-                         {"reason": reason, "ticket": ticket, "follow_up": follow_up, **(via or {})})
+                         {"category": category, "reason": reason, "ticket": ticket, "follow_up": follow_up, **via})
                 created += 1
     parts = []
     if created:
-        parts.append(f"flagged {created} record(s)")
+        parts.append(f"flagged {created} record(s) as “{category}”")
     if updated:
         parts.append(f"updated {updated} flag(s)")
-    flash(request, ("Flag saved: " + ", ".join(parts) + ".") if parts else "No changes to the flag.")
-    return redirect(safe_next(form.get("next")) if form.get("next") else f"/workstations/{ws_id}")
+    flash(request, ("Flag saved: " + ", ".join(parts) + ". It now appears on the Data Quality page.") if parts
+          else "No changes to the flag.")
+    return redirect(f"/workstations/{ws_id}")
 
 
 @app.post("/workstations/{ws_id}/flag/clear")
@@ -686,7 +705,8 @@ async def ws_flag_clear(request: Request, ws_id: int):
             conn.execute("UPDATE ws_flags SET active=0, cleared_at=?, cleared_by=?, cleared_by_name=?, resolution=? WHERE id=?",
                          (now, user["username"], user["name"], resolution, cur["id"]))
             db.audit(conn, user["username"], "workstation", tid, "flag_cleared",
-                     {"resolution": resolution, "was": cur["reason"], **({} if tid == ws_id else {"via_group_of": ws_id})})
+                     {"resolution": resolution, "was": cur["reason"], "category": cur["category"],
+                      **({} if tid == ws_id else {"via_group_of": ws_id})})
             cleared += 1
     flash(request, f"Flag cleared on {cleared} record(s)." if cleared else "No active flag to clear.")
     return redirect(f"/workstations/{ws_id}")
@@ -737,10 +757,8 @@ async def ws_delete(request: Request, ws_id: int):
 def quality_page(request: Request, kind: str = ""):
     user = require(request)
     with db.get_db() as conn:
-        issues, dup_groups = quality.find_issues(active_rows(conn))
         flags = active_flags(conn)
-    for i in issues:
-        i["flag"] = flags.get(i["id"])
+        issues, dup_groups = quality.find_issues(active_rows(conn), flags)
     for g in dup_groups:
         g["flagged"] = sum(1 for r in g["records"] if r["id"] in flags)
         for r in g["records"]:
@@ -749,9 +767,10 @@ def quality_page(request: Request, kind: str = ""):
     ack_counts = Counter(i["kind"] for i in issues if i["flag"])
     shown = [i for i in issues if not kind or i["kind"] == kind]
     acknowledged = sum(1 for i in issues if i["flag"])
+    manual = sum(1 for i in issues if i["manual"])
     return render(request, "quality.html", user, issues=shown[:1000], counts=counts, ack_counts=ack_counts,
-                  checks=quality.CHECKS, kind=kind, dup_groups=dup_groups, total=len(issues),
-                  acknowledged=acknowledged, checked_at=db.local_now_str())
+                  checks=quality.CHECKS, manual_only=quality.MANUAL_ONLY, kind=kind, dup_groups=dup_groups,
+                  total=len(issues), acknowledged=acknowledged, manual=manual, checked_at=db.local_now_str())
 
 
 @app.post("/quality/resolve-duplicate")
@@ -977,7 +996,6 @@ async def data_import(request: Request):
         flash(request, f"Import failed: {e}", "error")
         return redirect("/data")
     if form.get("do_workstations"):
-        # Workstation rows were replaced, so their IDs changed: retire any flags that pointed at old IDs
         with db.get_db() as conn:
             n = conn.execute("UPDATE ws_flags SET active=0, cleared_at=?, cleared_by=?, cleared_by_name=?, "
                              "resolution='Cleared by spreadsheet re-import' WHERE active=1",
@@ -1196,7 +1214,7 @@ def _with_extras(conn, rows):
     for r in rows:
         r["ticket_url"] = tickets.url(r.get("ticket_number"))
         f = flags.get(r["id"])
-        r["flag"] = {k: f[k] for k in ("reason", "ticket", "follow_up", "flagged_at", "flagged_by", "overdue")} if f else None
+        r["flag"] = {k: f[k] for k in ("category", "reason", "ticket", "follow_up", "flagged_at", "flagged_by", "overdue")} if f else None
     return rows
 
 
