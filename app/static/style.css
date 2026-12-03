@@ -2,6 +2,7 @@
   --blue: #2f5597; --blue-2: #4472c4; --blue-soft: #e8eef9;
   --bg: #f4f6fa; --card: #fff; --ink: #1f2937; --muted: #6b7280; --line: #e3e7ee;
   --red: #c62828; --red-soft: #fde7e9; --amber: #b26a00; --amber-soft: #fff4e0; --green: #2e7d32; --green-soft: #e6f4ea;
+  --flag: #d97706; --flag-soft: #fff6dd; --flag-line: #f3c969;
   --radius: 10px;
   font-family: "Segoe UI", system-ui, -apple-system, Roboto, Arial, sans-serif;
 }
@@ -64,7 +65,8 @@ table.tight th, table.tight td { padding: 5px 7px; font-size: 13px; }
 table.data thead th, table.tight thead th { background: #f7f9fc; font-size: 12px; color: var(--muted); font-weight: 600; position: sticky; top: 0; }
 table.data th a { color: var(--muted); }
 table.data tbody tr[data-href] { cursor: pointer; } table.data tbody tr:hover { background: #f8faff; }
-td.notes, span.notes { max-width: 320px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); display: inline-block; }
+td.notes, span.notes { max-width: 320px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); }
+span.notes { display: inline-block; vertical-align: bottom; }
 .num { text-align: right !important; } .big { font-size: 16px; font-weight: 700; }
 tr.retired td { color: var(--muted); } tr.low td { background: var(--red-soft); } tr.warnrow td { background: var(--amber-soft); }
 tr.section td { background: #eef2f9; font-weight: 700; color: var(--blue); } tr.editrow td { background: #fafbfd; }
@@ -126,3 +128,34 @@ aside form + form { margin-top: 10px; }
 a.ticket { font-weight: 600; white-space: nowrap; }
 a.ticket:hover { text-decoration: underline; }
 .ticketin { width: 150px; }
+
+/* Workstation flags */
+.flagmark { color: var(--flag); font-weight: 700; }
+.flagmark.overdue { color: var(--red); }
+tr.flaggedrow td { background: var(--flag-soft); }
+tr.flaggedrow td:first-child { box-shadow: inset 4px 0 0 var(--flag); }
+tr.flaggedrow.overdue td:first-child { box-shadow: inset 4px 0 0 var(--red); }
+table.data tbody tr.flaggedrow:hover td { background: #ffefc4; }
+.badge.flagbadge { background: var(--flag-soft); color: #92400e; border: 1px solid var(--flag-line); }
+.badge.flagbadge.overdue { background: var(--red-soft); color: var(--red); border-color: #f5b5bb; }
+.flagbanner { display: flex; gap: 12px; align-items: flex-start; background: var(--flag-soft); border: 1px solid var(--flag-line);
+  border-left: 6px solid var(--flag); border-radius: var(--radius); padding: 12px 16px; margin-bottom: 16px; }
+.flagbanner.overdue { background: var(--red-soft); border-color: #f5b5bb; border-left-color: var(--red); }
+.flagicon { font-size: 26px; line-height: 1; color: var(--flag); }
+.flagbanner.overdue .flagicon { color: var(--red); }
+.flagtitle { font-weight: 700; color: #92400e; text-transform: uppercase; font-size: 12px; letter-spacing: .04em; }
+.flagbanner.overdue .flagtitle { color: var(--red); }
+.flagreason { font-size: 15px; font-weight: 600; margin: 2px 0 4px; white-space: pre-wrap; }
+.flagresolved { margin-top: 6px; color: var(--green); font-weight: 600; font-size: 13px; }
+.flagcard { border-top: 3px solid var(--flag); }
+.checkline { flex-direction: row !important; align-items: center; gap: 6px !important; font-weight: 400 !important; color: var(--ink) !important; }
+hr.sep { border: 0; border-top: 1px dashed var(--line); margin: 12px 0; }
+.ackcount { color: #92400e; font-weight: 600; }
+.ackchip { background: #fff; color: #92400e; border-radius: 8px; padding: 0 5px; margin-left: 3px; font-weight: 700; }
+.ackreason { color: #92400e; max-width: 260px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; display: inline-block; vertical-align: middle; font-weight: 400; font-size: 12px; text-transform: none; letter-spacing: 0; }
+a.flaglink { color: var(--flag); font-weight: 600; text-transform: none; letter-spacing: 0; }
+.dupgroup.flaggedgroup { background: var(--flag-soft); border-radius: 8px; padding: 6px 10px 10px; border-top: 0; margin-top: 10px; }
+.kpi.flagkpi { border-left-color: var(--flag); }
+.kpi.flagkpi.warn { border-left-color: var(--red); }
+.flaglist { border-top: 3px solid var(--flag); }
+tr.overduerow td { background: var(--red-soft); }

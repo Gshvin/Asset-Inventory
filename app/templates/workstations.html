@@ -6,7 +6,7 @@
 {%- endmacro %}
 {% block content %}
 <div class="pagehead">
-  <h1>Workstations <small>{{ total }} {{ (params.status or 'Active')|lower if params.status != 'all' else 'total' }}</small></h1>
+  <h1>Workstations <small>{{ total }} {{ (params.status or 'Active')|lower if params.status != 'all' else 'total' }}{% if params.flagged %} · flagged{% endif %}</small></h1>
   <div class="actions">
     <a class="btn ghost" href="/export/workstations.csv?{{ base_q|urlencode }}">Export CSV</a>
     <a class="btn ghost" href="/export/inventory.xlsx?{{ base_q|urlencode }}">Export XLSX</a>
@@ -26,6 +26,11 @@
     <option value="">Any ownership</option>
     {% for o in ['Individual','Shared'] %}<option {{ 'selected' if params.ownership == o }}>{{ o }}</option>{% endfor %}
   </select>
+  <select name="flagged" data-autosubmit aria-label="Flagged">
+    <option value="">Flagged or not</option>
+    <option value="1" {{ 'selected' if params.flagged == '1' }}>⚑ Flagged only</option>
+    <option value="overdue" {{ 'selected' if params.flagged == 'overdue' }}>⚑ Follow-up overdue</option>
+  </select>
   <label class="small">Created since <input type="date" name="since" value="{{ params.since or '' }}" data-autosubmit></label>
   <button class="btn">Filter</button>
   <a class="btn ghost" href="/workstations">Reset</a>
@@ -40,8 +45,11 @@
   <tbody>
   {% for r in rows %}
     {% set iss = imap.get(r.id, []) %}
-    <tr class="{{ 'retired' if r.status == 'Retired' }}" data-href="/workstations/{{ r.id }}">
-      <td class="mono"><a href="/workstations/{{ r.id }}">{{ r.hostname or '—' }}</a>
+    {% set fl = flags.get(r.id) %}
+    <tr class="{{ 'retired' if r.status == 'Retired' }} {{ ('flaggedrow overdue' if fl.overdue else 'flaggedrow') if fl }}" data-href="/workstations/{{ r.id }}">
+      <td class="mono">
+        {% if fl %}<span class="flagmark {{ 'overdue' if fl.overdue }}" title="Flagged: {{ fl.reason }}{% if fl.follow_up %} (follow up by {{ fl.follow_up }}){% endif %}">⚑</span>{% endif %}
+        <a href="/workstations/{{ r.id }}">{{ r.hostname or '—' }}</a>
         {% for i in iss if i.severity == 'high' %}<span class="badge high" title="{{ i.kind }}: {{ i.detail }}">!</span>{% endfor %}
         {% if r.status == 'Retired' %}<span class="badge muted">retired</span>{% endif %}</td>
       <td class="mono">{{ r.tag_number or '' }}</td><td>{{ r.ownership or '' }}</td><td>{{ r.owner or '' }}</td>

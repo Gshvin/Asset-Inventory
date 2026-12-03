@@ -71,6 +71,21 @@ CREATE TABLE IF NOT EXISTS saml_requests (
     id TEXT PRIMARY KEY, created REAL NOT NULL, relay_state TEXT, used INTEGER NOT NULL DEFAULT 0
 );
 CREATE TABLE IF NOT EXISTS saml_assertions (id TEXT PRIMARY KEY, expires REAL NOT NULL);
+
+-- Manual warning flags on workstations (one active flag per workstation; history kept)
+CREATE TABLE IF NOT EXISTS ws_flags (
+    id INTEGER PRIMARY KEY,
+    ws_id INTEGER NOT NULL,
+    reason TEXT NOT NULL,
+    ticket TEXT,
+    follow_up TEXT,
+    flagged_at TEXT, flagged_by TEXT, flagged_by_name TEXT,
+    updated_at TEXT, updated_by TEXT,
+    cleared_at TEXT, cleared_by TEXT, cleared_by_name TEXT, resolution TEXT,
+    active INTEGER NOT NULL DEFAULT 1
+);
+CREATE INDEX IF NOT EXISTS ix_flags_ws ON ws_flags(ws_id);
+CREATE UNIQUE INDEX IF NOT EXISTS ux_flags_active ON ws_flags(ws_id) WHERE active = 1;
 """
 
 MIGRATIONS = [
@@ -104,7 +119,7 @@ def now_iso() -> str:
 
 
 def today_iso() -> str:
-    """Today's date in local time (for Created/Modified/Retired dates)."""
+    """Today's date in local time (for Created/Modified/Retired/Follow-up dates)."""
     return dt.datetime.now(LOCAL_TZ).date().isoformat()
 
 
@@ -124,7 +139,6 @@ def to_local(value):
 
 
 def local_date_to_utc(date_str: str, end_of_day=False) -> str | None:
-    """Local calendar date (YYYY-MM-DD) -> UTC timestamp bound for filtering."""
     try:
         d = dt.date.fromisoformat(date_str)
     except (TypeError, ValueError):

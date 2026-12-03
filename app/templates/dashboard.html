@@ -15,9 +15,29 @@
   <a class="kpi" href="/workstations?ownership=Individual"><b>{{ kpi.individual }}</b><span>Individual</span></a>
   <a class="kpi" href="/workstations?since={{ kpi.since30 }}"><b>{{ kpi.last30 }}</b><span>Deployed last 30 days <em>({{ kpi.last7 }} this week)</em></span></a>
   <a class="kpi {{ 'warn' if kpi.issues_high }}" href="/quality"><b>{{ kpi.issues_high }}</b><span>High-severity data issues <em>({{ kpi.issues_total }} total)</em></span></a>
+  <a class="kpi flagkpi {{ 'warn' if kpi.flagged_overdue }}" href="/workstations?status=all&flagged={{ 'overdue' if kpi.flagged_overdue else '1' }}"><b>⚑ {{ kpi.flagged }}</b><span>Flagged workstations{% if kpi.flagged_overdue %} <em class="neg">({{ kpi.flagged_overdue }} overdue)</em>{% endif %}</span></a>
   <a class="kpi {{ 'warn' if kpi.low_stock }}" href="/stock"><b>{{ kpi.low_stock }}</b><span>Stock items below threshold</span></a>
   <a class="kpi" href="/workstations?status=Retired"><b>{{ kpi.retired }}</b><span>Retired / disposed</span></a>
 </section>
+
+{% if flagged %}
+<section class="card flaglist">
+  <h2>⚑ Flagged workstations <small>{{ kpi.flagged }} open{% if kpi.flagged_overdue %} · {{ kpi.flagged_overdue }} past follow-up{% endif %}</small></h2>
+  <table class="tight">
+    <thead><tr><th>Hostname</th><th>Tag</th><th>Department</th><th>Reason</th><th>Flagged by</th><th>Follow up</th><th>Ticket</th></tr></thead>
+    <tbody>{% for f in flagged %}
+      <tr class="{{ 'overduerow' if f.overdue }}">
+        <td class="mono"><a href="/workstations/{{ f.ws_id }}">{{ f.hostname or '—' }}</a>{% if f.ws_status == 'Retired' %} <span class="badge muted">retired</span>{% endif %}</td>
+        <td class="mono">{{ f.tag_number or '' }}</td><td>{{ f.department or '' }}</td>
+        <td class="notes" title="{{ f.reason }}">{{ f.reason }}</td>
+        <td class="nowrap small">{{ f.flagged_by_name or f.flagged_by }}<div class="muted">{{ (f.flagged_at or '')[:10] }}</div></td>
+        <td class="nowrap">{% if f.follow_up %}<span class="{{ 'neg' if f.overdue }}">{{ f.follow_up }}{% if f.overdue %} (overdue){% endif %}</span>{% else %}<span class="muted">—</span>{% endif %}</td>
+        <td class="mono nowrap">{{ f.ticket | ticket }}</td>
+      </tr>{% endfor %}</tbody>
+  </table>
+  {% if kpi.flagged > flagged|length %}<p class="small"><a href="/workstations?status=all&flagged=1">See all {{ kpi.flagged }} flagged →</a></p>{% endif %}
+</section>
+{% endif %}
 
 <div class="grid2">
   <section class="card">
@@ -53,7 +73,7 @@
     <h2>Recent changes</h2>
     <ul class="feed">
       {% for a in activity %}
-      <li><span class="muted">{{ a.ts }}</span> <b title="{{ a.username }}">{{ a.actor_name or a.username }}</b> {{ a.action }} {{ a.entity }}
+      <li><span class="muted">{{ a.ts }}</span> <b title="{{ a.username }}">{{ a.actor_name or a.username }}</b> {{ a.action|replace('_', ' ') }} {{ a.entity }}
         {% if a.entity == 'workstation' and a.entity_id %}<a href="/workstations/{{ a.entity_id }}">#{{ a.entity_id }}</a>{% endif %}</li>
       {% else %}<li class="muted">No changes yet.</li>{% endfor %}
     </ul>

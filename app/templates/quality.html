@@ -1,7 +1,8 @@
 {% extends "base.html" %}
+{% set can_edit = user.role in ('editor','admin') %}
 {% block content %}
 <div class="pagehead">
-  <h1>Data Quality <small>{{ total }} issue(s) across active records</small></h1>
+  <h1>Data Quality <small>{{ total }} issue(s) across active records{% if acknowledged %} · <span class="ackcount">⚑ {{ acknowledged }} acknowledged</span>{% endif %}</small></h1>
   <div class="actions">
     <span class="muted small">Recounted from the database at {{ checked_at }}</span>
     <a class="btn ghost" href="/quality{{ '?kind=' ~ kind|urlencode if kind }}">↻ Re-run checks</a>
@@ -17,12 +18,14 @@
     <a class="chip {{ 'on' if not kind }}" href="/quality">All <b>{{ total }}</b> <span class="delta" data-key="total"></span></a>
     {% for k, (sev, desc) in checks.items() %}
       <a class="chip sev-{{ sev }} {{ 'on' if kind == k }} {{ 'zero' if not counts.get(k) }}" href="/quality?kind={{ k|urlencode }}" title="{{ desc }}"
-         data-name="{{ k }}">{{ k }} <b>{{ counts.get(k, 0) }}</b> <span class="delta" data-key="c{{ loop.index }}"></span></a>
+         data-name="{{ k }}">{{ k }} <b>{{ counts.get(k, 0) }}</b>{% if ack_counts.get(k) %} <span class="ackchip" title="{{ ack_counts[k] }} acknowledged (flagged)">⚑{{ ack_counts[k] }}</span>{% endif %}
+         <span class="delta" data-key="c{{ loop.index }}"></span></a>
     {% endfor %}
   </div>
   {% if kind %}<p class="muted">{{ checks[kind][1] }}</p>{% endif %}
   <p class="muted small">Every load of this page re-scans all active workstations, so manual adds, edits and retirements are counted right away.
-    A duplicate hostname flags <b>each</b> record involved: one new duplicate adds 2 to the count and 1 group.</p>
+    A duplicate hostname flags <b>each</b> record involved: one new duplicate adds 2 to the count and 1 group.
+    Issues on <b>⚑ flagged</b> workstations still count, but are marked as acknowledged.</p>
 </section>
 
 {% if dup_groups and (not kind or kind == 'Duplicate hostname') %}
@@ -30,19 +33,24 @@
   <h2>Duplicate hostnames <small>{{ dup_groups|length }} group(s)</small> <span class="delta" data-key="groups"></span></h2>
   <p class="muted">Usually a PC was replaced (new tag, same name) and the old row was never retired. Pick the record to keep — the others are marked Retired with a reason and stay searchable.</p>
   {% for g in dup_groups %}
-  <form method="post" action="/quality/resolve-duplicate" class="dupgroup" data-confirm="Keep the selected record and retire the others for {{ g.hostname }}?">
+  <form method="post" action="/quality/resolve-duplicate" class="dupgroup {{ 'flaggedgroup' if g.flagged }}" data-confirm="Keep the selected record and retire the others for {{ g.hostname }}?">
     <input type="hidden" name="csrf" value="{{ csrf }}">
-    <h3 class="mono">{{ g.hostname }}</h3>
+    <h3 class="mono">{{ g.hostname }}
+      {% if g.flagged %}{% set f0 = (g.records | selectattr('flag') | first).flag %}
+        <span class="badge flagbadge {{ 'overdue' if f0.overdue }}" title="{{ f0.reason }}">⚑ Acknowledged</span>
+        <span class="ackreason">{{ f0.reason }}{% if f0.follow_up %} · follow up by {{ f0.follow_up }}{% endif %}</span>
+      {% elif can_edit %}<a class="small flaglink" href="/workstations/{{ g.records[-1].id }}#flag">⚑ Flag this group</a>{% endif %}
+    </h3>
     <table class="tight">
       <thead><tr><th>Keep</th><th>Tag</th><th>Owner</th><th>Department</th><th>Location</th><th>Created</th><th>Notes</th><th>Ticket</th></tr></thead>
       <tbody>{% for r in g.records %}
-        <tr><td><input type="radio" name="keep_id" value="{{ r.id }}" {{ 'checked' if loop.last }} aria-label="Keep record {{ r.id }}"></td>
-          <td class="mono"><a href="/workstations/{{ r.id }}">{{ r.tag_number or '—' }}</a></td><td>{{ r.owner or '' }}</td>
+        <tr class="{{ 'flaggedrow' if r.flag }}"><td><input type="radio" name="keep_id" value="{{ r.id }}" {{ 'checked' if loop.last }} aria-label="Keep record {{ r.id }}"></td>
+          <td class="mono">{% if r.flag %}<span class="flagmark" title="{{ r.flag.reason }}">⚑</span> {% endif %}<a href="/workstations/{{ r.id }}">{{ r.tag_number or '—' }}</a></td><td>{{ r.owner or '' }}</td>
           <td>{{ r.department or '' }}</td><td>{{ r.location or '' }}</td><td class="nowrap">{{ r.created_date or '' }}</td>
           <td class="notes">{{ r.notes or '' }}</td><td class="mono nowrap">{{ r.ticket_number | ticket }}</td></tr>
       {% endfor %}</tbody>
     </table>
-    {% if user.role in ('editor','admin') %}<button class="btn small">Keep selected, retire others</button>{% endif %}
+    {% if can_edit %}<button class="btn small">Keep selected, retire others</button>{% endif %}
   </form>
   {% endfor %}
 </section>
@@ -51,12 +59,16 @@
 <section class="card">
   <h2>Issues</h2>
   <div class="tablewrap"><table class="data">
-    <thead><tr><th>Severity</th><th>Issue</th><th>Hostname</th><th>Tag</th><th>Department</th><th>Detail</th></tr></thead>
+    <thead><tr><th>Severity</th><th>Issue</th><th>Hostname</th><th>Tag</th><th>Department</th><th>Detail</th><th>Status</th></tr></thead>
     <tbody>{% for i in issues %}
-      <tr data-href="/workstations/{{ i.id }}"><td><span class="badge {{ i.severity }}">{{ i.severity }}</span></td><td>{{ i.kind }}</td>
+      <tr data-href="/workstations/{{ i.id }}" class="{{ ('flaggedrow overdue' if i.flag.overdue else 'flaggedrow') if i.flag }}">
+        <td><span class="badge {{ i.severity }}">{{ i.severity }}</span></td><td>{{ i.kind }}</td>
         <td class="mono"><a href="/workstations/{{ i.id }}">{{ i.hostname or '—' }}</a></td><td class="mono">{{ i.tag_number or '' }}</td>
-        <td>{{ i.department or '' }}</td><td class="notes">{{ i.detail }}</td></tr>
-    {% else %}<tr><td colspan="6" class="muted center">No issues found.</td></tr>{% endfor %}</tbody>
+        <td>{{ i.department or '' }}</td><td class="notes">{{ i.detail }}</td>
+        <td class="nowrap">{% if i.flag %}<span class="badge flagbadge {{ 'overdue' if i.flag.overdue }}" title="{{ i.flag.reason }}{% if i.flag.follow_up %} (follow up by {{ i.flag.follow_up }}){% endif %}">⚑ Acknowledged</span>
+          <div class="small ackreason" title="{{ i.flag.reason }}">{{ i.flag.reason }}</div>
+          {% elif can_edit %}<a class="small flaglink" href="/workstations/{{ i.id }}#flag">⚑ Flag</a>{% endif %}</td></tr>
+    {% else %}<tr><td colspan="7" class="muted center">No issues found.</td></tr>{% endfor %}</tbody>
   </table></div>
 </section>
 {% endblock %}
