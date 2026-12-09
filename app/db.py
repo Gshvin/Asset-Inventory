@@ -97,6 +97,7 @@ MIGRATIONS = [
     ("audit_log", "ip", "TEXT"),
     ("audit_log", "user_agent", "TEXT"),
     ("ws_flags", "category", "TEXT"),
+    ("stock_items", "purchase_url", "TEXT"),
 ]
 
 POST_MIGRATION = """
@@ -108,6 +109,13 @@ CREATE UNIQUE INDEX IF NOT EXISTS ux_users_oid ON users(entra_oid) WHERE entra_o
 CREATE INDEX IF NOT EXISTS ix_audit_ts ON audit_log(ts);
 CREATE INDEX IF NOT EXISTS ix_audit_user ON audit_log(username);
 """
+
+# One-time starter purchase links (applied once, only to items that don't already have a link).
+SEED_PURCHASE_URLS = {
+    "Mouse": "https://www.cdwg.com/product/logitech-b100-mouse-usb/2086051",
+    "Desktop Speaker": "https://www.cdwg.com/product/cyber-acoustics-ca-2014usb-speakers-for-pc/8055847",
+    "USB-A CD-ROM": "https://www.cdwg.com/product/asus-sdrw-08d2s-u-dvd-rw-r-dl-dvd-ram-drive-usb-2.0-external/8292465",
+}
 
 WS_FIELDS = ["hostname", "tag_number", "ownership", "owner", "department", "location",
              "created_date", "modified_date", "notes", "ticket_number"]
@@ -177,6 +185,25 @@ def init_db():
             if col not in cols:
                 conn.execute(f"ALTER TABLE {table} ADD COLUMN {col} {decl}")
         conn.executescript(POST_MIGRATION)
+        seed_purchase_urls(conn)
+
+
+def seed_purchase_urls(conn):
+    """Apply SEED_PURCHASE_URLS once per item; never overwrites a link someone set or cleared."""
+    done = {r["value"] for r in conn.execute("SELECT value FROM settings WHERE key LIKE 'seed_url:%'")}
+    for device, url in SEED_PURCHASE_URLS.items():
+        if device.lower() in done:
+            continue
+        row = conn.execute("SELECT id, purchase_url FROM stock_items WHERE device=?", (device,)).fetchone()
+        if not row:
+            continue
+        if not row["purchase_url"]:
+            conn.execute("UPDATE stock_items SET purchase_url=?, updated_at=?, updated_by=? WHERE id=?",
+                         (url, now_iso(), "system", row["id"]))
+            audit(conn, "system", "stock", row["id"], "purchase_link_set",
+                  {"device": device, "purchase_url": [None, url], "via": "starter links"})
+        conn.execute("INSERT OR REPLACE INTO settings(key,value) VALUES(?,?)",
+                     (f"seed_url:{device.lower()}", device.lower()))
 
 
 def audit(conn, username, entity, entity_id, action, details=None, actor_name=None):
