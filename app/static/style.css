@@ -166,3 +166,22 @@ tr.overduerow td { background: var(--red-soft); }
 .chip.mini { font-size: 11px; padding: 1px 8px; display: inline-block; margin: 0 3px 3px 0; }
 .flagtitle a.flagcat { color: inherit; text-decoration: underline; }
 .detected { margin: 0 0 8px; color: var(--muted); }
+
+/* Stock purchase links */
+a.buylink { display: inline-flex; align-items: center; gap: 4px; font-weight: 600; white-space: nowrap; padding: 2px 8px;
+  border: 1px solid #cfd6e1; border-radius: 6px; background: #fff; }
+a.buylink:hover { background: var(--blue-soft); text-decoration: none; }
+a.buylink.urgent { border-color: #f5b5bb; color: var(--red); }
+a.buylink.urgent:hover { background: #fff; }
+.buycell { white-space: nowrap; }
+.addlink { color: var(--flag) !important; font-weight: 600; }
+.linkform { display: flex; gap: 4px; margin-top: 6px; align-items: center; }
+.linkform input[type=url] { width: 280px; }
+.inlineform label.grow { flex: 1; min-width: 260px; }
+.inlineform label.grow input { width: 100%; }
+
+/* Dashboard stock tables: identical column widths so the two tables line up */
+table.stocktbl { table-layout: fixed; }
+table.stocktbl th:nth-child(1) { width: 40%; }
+table.stocktbl th:nth-child(2), table.stocktbl th:nth-child(3) { width: 17%; }
+table.stocktbl th:nth-child(4) { width: 26%; }

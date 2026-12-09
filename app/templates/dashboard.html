@@ -64,11 +64,21 @@
   <section class="card">
     <h2>Stock on hand</h2>
     <div class="chips">{% for g, n in group_totals.items() %}<span class="chip"><b>{{ n }}</b> {{ g }}</span>{% endfor %}</div>
+    {% macro stocktable(items, rowclass, label) %}
+      <table class="tight stocktbl"><thead><tr><th>Device</th><th class="num">Available</th><th class="num">Threshold</th><th>Buy</th></tr></thead>
+        <tbody>{% for s in items %}<tr class="{{ rowclass }}"><td>{{ s.device }}</td><td class="num">{{ s.available }}</td><td class="num">{{ s.threshold }}</td>
+          <td class="nowrap">{% if s.purchase_url %}<a class="buylink {{ 'urgent' if rowclass == 'low' }}" href="{{ s.purchase_url }}" target="_blank" rel="noopener noreferrer" title="{{ s.purchase_url }}">🛒 {{ label }} ↗</a>
+            {% elif user.role in ('editor','admin') %}<a class="small addlink" href="/stock#item-{{ s.id }}">+ Add link</a>{% else %}<span class="muted">—</span>{% endif %}</td></tr>{% endfor %}</tbody></table>
+    {% endmacro %}
     {% if low %}
       <h3>Below reorder threshold</h3>
-      <table class="tight"><thead><tr><th>Device</th><th class="num">Available</th><th class="num">Threshold</th></tr></thead>
-        <tbody>{% for s in low %}<tr class="low"><td>{{ s.device }}</td><td class="num">{{ s.available }}</td><td class="num">{{ s.threshold }}</td></tr>{% endfor %}</tbody></table>
-    {% else %}<p class="muted">All stock items are at or above their thresholds.</p>{% endif %}
+      {{ stocktable(low, 'low', 'Reorder') }}
+    {% endif %}
+    {% if getting_low %}
+      <h3>Getting low <small class="muted">(under 2× threshold)</small></h3>
+      {{ stocktable(getting_low, 'warnrow', 'Buy') }}
+    {% endif %}
+    {% if not low and not getting_low %}<p class="muted">All stock items are comfortably above their thresholds.</p>{% endif %}
   </section>
   <section class="card">
     <h2>Recent changes</h2>

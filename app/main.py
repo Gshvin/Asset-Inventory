@@ -100,6 +100,17 @@ templates.env.filters["ticket"] = tickets.html
 templates.env.filters["ticket_url"] = tickets.url
 
 
+def _host(url):
+    try:
+        h = urllib.parse.urlparse(url).hostname or ""
+        return h[4:] if h.startswith("www.") else h
+    except ValueError:
+        return ""
+
+
+templates.env.filters["host"] = _host
+
+
 @app.middleware("http")
 async def request_context(request: Request, call_next):
     db.AUDIT_CTX.set({"ip": request.client.host if request.client else None,
@@ -234,6 +245,16 @@ def clean_form_ws(form, *, is_new: bool) -> dict:
     return rec
 
 
+def clean_url(value) -> str | None:
+    """Optional http(s) link. Returns None for blank; raises 400 for anything else."""
+    v = (value or "").strip()
+    if not v:
+        return None
+    if not v.lower().startswith(("http://", "https://")) or len(v) > 2000 or any(c.isspace() for c in v):
+        raise HTTPException(400, "Purchase link must be a full web address starting with https://")
+    return v
+
+
 def start_session(request: Request, u: dict, method: str):
     request.session.clear()
     request.session["user"] = {"id": u["id"], "username": u["username"], "role": u["role"]}
@@ -242,7 +263,6 @@ def start_session(request: Request, u: dict, method: str):
 
 # ------------------------------------------------------------------ flags
 def active_flags(conn) -> dict:
-    """{ws_id: flag dict} for every active flag, with an 'overdue' marker."""
     today = db.today_iso()
     out = {}
     for r in conn.execute("SELECT * FROM ws_flags WHERE active=1"):
@@ -262,7 +282,6 @@ def _same_host_active(conn, ws_id):
 
 
 def category_groups():
-    """For the flag form's category picker."""
     return {"Data Quality issue types": quality.AUTO_CHECKS,
             "Other categories": [k for k in quality.CHECKS if k in quality.MANUAL_ONLY]}
 
@@ -456,6 +475,9 @@ def dashboard(request: Request):
         if s["category"] == "Stock":
             group_totals[s["item_group"] or "Other"] += s["available"]
     low = [s for s in stock if s["category"] == "Stock" and s["available"] < s["threshold"]]
+    # Same rule as the Stock page's "Getting low" badge: at/above threshold but under 2x threshold
+    getting_low = [s for s in stock if s["category"] == "Stock"
+                   and s["threshold"] <= s["available"] < s["threshold"] * 2]
     sev = Counter(i["severity"] for i in issues)
     kpi = {
         "active": len(rows), "retired": retired,
@@ -467,7 +489,8 @@ def dashboard(request: Request):
         "flagged": len(flagged), "flagged_overdue": sum(1 for f in flagged if f["overdue"]),
     }
     return render(request, "dashboard.html", user, kpi=kpi, month_series=month_series, mmax=mmax,
-                  top_depts=top_depts, dmax=dmax, low=low, group_totals=dict(group_totals), activity=activity,
+                  top_depts=top_depts, dmax=dmax, low=low, getting_low=getting_low,
+                  group_totals=dict(group_totals), activity=activity,
                   last_import=dict(last_import) if last_import else None, locked=imports_locked(),
                   flagged=flagged[:15])
 
@@ -592,7 +615,7 @@ def ws_detail(request: Request, ws_id: int, flag_cat: str = ""):
         flags = active_flags(conn)
         flag_history = [dict(f) for f in conn.execute(
             "SELECT * FROM ws_flags WHERE ws_id=? AND active=0 ORDER BY id DESC", (ws_id,))]
-        auto_issues, _ = quality.find_issues(active_rows(conn))  # automatic checks only
+        auto_issues, _ = quality.find_issues(active_rows(conn))
         group_ids = _same_host_active(conn, ws_id) if row["status"] == "Active" else []
     for h in history:
         h["details_obj"] = json.loads(h["details"]) if h["details"] else None
@@ -600,7 +623,6 @@ def ws_detail(request: Request, ws_id: int, flag_cat: str = ""):
         r["flagged"] = r["id"] in flags
     ws_issues = [i for i in auto_issues if i["id"] == ws_id]
     flag = flags.get(ws_id)
-    # Category picker default: link from Data Quality > existing flag > the record's only detected issue
     if flag_cat not in quality.CHECKS:
         flag_cat = None
     kinds = sorted({i["kind"] for i in ws_issues})
@@ -634,7 +656,6 @@ async def ws_update(request: Request, ws_id: int):
 
 @app.post("/workstations/{ws_id}/flag")
 async def ws_flag(request: Request, ws_id: int):
-    """Set or update the warning flag. Applies to the whole duplicate-hostname group when checked."""
     user = require(request, "editor")
     form = await form_checked(request)
     category = (form.get("category") or "").strip()
@@ -812,7 +833,9 @@ def stock_page(request: Request):
     for s in items:
         if s["category"] == "Stock":
             totals[s["item_group"] or "Other"] += s["available"]
-    return render(request, "stock.html", user, items=items, logs=logs, totals=dict(totals), groups=STOCK_GROUPS)
+    low_no_link = sum(1 for s in items if s["category"] == "Stock" and s["available"] < s["threshold"] and not s["purchase_url"])
+    return render(request, "stock.html", user, items=items, logs=logs, totals=dict(totals), groups=STOCK_GROUPS,
+                  low_no_link=low_no_link)
 
 
 @app.post("/stock/{item_id}/adjust")
@@ -861,6 +884,7 @@ async def stock_save(request: Request):
         raise HTTPException(400, "Device name is required.")
     group = form.get("item_group") if form.get("item_group") in STOCK_GROUPS else importer.infer_group(device)
     category = "Non-stock" if form.get("category") == "Non-stock" else "Stock"
+    purchase_url = clean_url(form.get("purchase_url"))
     try:
         threshold = max(int(form.get("threshold") or 5), 0)
     except ValueError:
@@ -869,24 +893,50 @@ async def stock_save(request: Request):
     with db.get_db() as conn:
         if item_id:
             old = conn.execute("SELECT * FROM stock_items WHERE id=?", (int(item_id),)).fetchone()
-            conn.execute("UPDATE stock_items SET device=?, item_group=?, category=?, threshold=?, updated_at=?, updated_by=? WHERE id=?",
-                         (device, group, category, threshold, db.now_iso(), user["username"], int(item_id)))
+            if not old:
+                raise HTTPException(404, "Item not found.")
+            conn.execute("UPDATE stock_items SET device=?, item_group=?, category=?, threshold=?, purchase_url=?, updated_at=?, updated_by=? WHERE id=?",
+                         (device, group, category, threshold, purchase_url, db.now_iso(), user["username"], int(item_id)))
             changes = {k: [old[k], v] for k, v in (("device", device), ("item_group", group), ("category", category),
-                                                   ("threshold", threshold)) if old and old[k] != v}
-            db.audit(conn, user["username"], "stock", int(item_id), "edit", changes)
+                                                   ("threshold", threshold), ("purchase_url", purchase_url))
+                       if (old[k] or None) != (v or None)}
+            if changes:
+                db.audit(conn, user["username"], "stock", int(item_id), "edit", changes)
         else:
             try:
                 qty = max(int(form.get("available") or 0), 0)
             except ValueError:
                 qty = 0
             order = conn.execute("SELECT COALESCE(MAX(sort_order),0)+1 FROM stock_items").fetchone()[0]
-            cur = conn.execute("INSERT INTO stock_items(device,available,item_group,category,threshold,sort_order,updated_at,updated_by) VALUES(?,?,?,?,?,?,?,?)",
-                               (device, qty, group, category, threshold, order, db.now_iso(), user["username"]))
+            cur = conn.execute("INSERT INTO stock_items(device,available,item_group,category,threshold,sort_order,purchase_url,updated_at,updated_by) VALUES(?,?,?,?,?,?,?,?,?)",
+                               (device, qty, group, category, threshold, order, purchase_url, db.now_iso(), user["username"]))
             conn.execute("INSERT INTO stock_log(item_id,ts,username,delta,new_qty,reason) VALUES(?,?,?,?,?,?)",
                          (cur.lastrowid, db.now_iso(), user["username"], qty, qty, "Item created"))
-            db.audit(conn, user["username"], "stock", cur.lastrowid, "create", {"device": device, "qty": qty})
+            db.audit(conn, user["username"], "stock", cur.lastrowid, "create",
+                     {"device": device, "qty": qty, "purchase_url": purchase_url})
     flash(request, f"Saved {device}.")
     return redirect("/stock")
+
+
+@app.post("/stock/{item_id}/link")
+async def stock_link(request: Request, item_id: int):
+    """Quick add/change/remove of just the purchase link."""
+    user = require(request, "editor")
+    form = await form_checked(request)
+    url = None if form.get("remove") else clean_url(form.get("purchase_url"))
+    with db.get_db() as conn:
+        item = conn.execute("SELECT * FROM stock_items WHERE id=?", (item_id,)).fetchone()
+        if not item:
+            raise HTTPException(404, "Item not found.")
+        if (item["purchase_url"] or None) == url:
+            flash(request, "No change to the purchase link.")
+            return redirect(f"/stock#item-{item_id}")
+        conn.execute("UPDATE stock_items SET purchase_url=?, updated_at=?, updated_by=? WHERE id=?",
+                     (url, db.now_iso(), user["username"], item_id))
+        db.audit(conn, user["username"], "stock", item_id, "purchase_link_removed" if url is None else "purchase_link_set",
+                 {"device": item["device"], "purchase_url": [item["purchase_url"], url]})
+    flash(request, f"{item['device']}: purchase link {'removed' if url is None else 'saved'}.")
+    return redirect(f"/stock#item-{item_id}")
 
 
 @app.post("/stock/{item_id}/delete")
@@ -995,8 +1045,9 @@ async def data_import(request: Request):
         log.exception("Import failed")
         flash(request, f"Import failed: {e}", "error")
         return redirect("/data")
-    if form.get("do_workstations"):
-        with db.get_db() as conn:
+    with db.get_db() as conn:
+        db.seed_purchase_urls(conn)  # newly imported stock items may match a starter link
+        if form.get("do_workstations"):
             n = conn.execute("UPDATE ws_flags SET active=0, cleared_at=?, cleared_by=?, cleared_by_name=?, "
                              "resolution='Cleared by spreadsheet re-import' WHERE active=1",
                              (db.now_iso(), user["username"], user["name"])).rowcount
@@ -1245,7 +1296,8 @@ def api_lookup(request: Request, hostname: str = "", tag: str = ""):
 def api_stock(request: Request):
     api_auth(request)
     with db.get_db() as conn:
-        rows = [dict(r) for r in conn.execute("SELECT id, device, available, item_group, category, threshold FROM stock_items ORDER BY sort_order")]
+        rows = [dict(r) for r in conn.execute(
+            "SELECT id, device, available, item_group, category, threshold, purchase_url FROM stock_items ORDER BY sort_order")]
     for r in rows:
         r["low"] = r["category"] == "Stock" and r["available"] < r["threshold"]
     return {"items": rows}
