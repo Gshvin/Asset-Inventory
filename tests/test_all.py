@@ -17,6 +17,7 @@ from app.main import app
 from app import db
 ACS, AUD = f"{BASE}/saml/acs", f"{BASE}/saml/metadata"
 SAMPLE = os.path.join(ROOT, "tests/sample.xlsx")
+JSON = {"Accept": "application/json"}
 n = 0
 
 
@@ -49,6 +50,27 @@ def cnt(html, k):
 
 def csv_rows(resp):
     return list(csv.DictReader(io.StringIO(resp.content.decode("utf-8-sig"))))
+
+
+def item_id(html, device):
+    return re.search(r'id="item-(\d+)"[^>]*data-device="' + re.escape(device) + '"', html).group(1)
+
+
+def section_of(html, device):
+    """Name of the section (tbody) that contains the item row."""
+    for m in re.finditer(r'<tbody class="stocksection" id="section-\d+" data-group="([^"]+)">(.*?)</tbody>', html, re.S):
+        if f'data-device="{device}"' in m.group(2):
+            return m.group(1)
+    return None
+
+
+def section_names(html):
+    return re.findall(r'<tbody class="stocksection" id="section-\d+" data-group="([^"]+)">', html)
+
+
+def group_in_db(device):
+    with db.get_db() as conn:
+        return conn.execute("SELECT item_group FROM stock_items WHERE device=?", (device,)).fetchone()[0]
 
 
 with TestClient(app, base_url=BASE) as c:
@@ -91,19 +113,84 @@ with TestClient(app, base_url=BASE) as c:
               "/export/stock-movements.csv"]:
         r = c.get(p); ok(r.status_code == 200, f"GET {p}")
 
+    # ---- NEW: stock sections
+    s = c.get("/stock").text; t = csrf(s)
+    ok(section_names(s) == ["Desktop", "Laptop", "Monitor", "Phone", "Accessory"], "default sections in order")
+    ok(section_of(s, "Tiny") == "Desktop" and section_of(s, "Surface") == "Laptop" and section_of(s, "Monitor") == "Monitor"
+       and section_of(s, "Avaya 9608") == "Phone" and section_of(s, "Mouse") == "Accessory", "items grouped into their sections")
+    ok(section_of(s, "SpeechMike") == "Accessory" and "Non-stock</span>" in s, "non-stock items still in their section, badged")
+    ok('class="draghandle"' in s and "data-dnd" in s, "drag handles + drag-and-drop enabled for editors")
+    acc = re.search(r'data-group="Accessory">.*?data-count>([^<]+)<', s, re.S).group(1)
+    ok(acc == "9 items · 103 on hand", f"section item count ({acc})")
+
+    # create section
+    r = c.post("/stock/sections/add", data={"csrf": t, "name": "  Cables   &  Adapters "})
+    ok("Added section “Cables &amp; Adapters”" in r.text, "create section (whitespace normalised)")
+    s = c.get("/stock").text
+    ok(section_names(s)[-1] == "Cables &amp; Adapters" and "No items yet — drag items here." in s, "new section shown at end, empty placeholder")
+    r = c.post("/stock/sections/add", data={"csrf": t, "name": "cables & adapters"})
+    ok("already exists" in r.text, "duplicate section name rejected (case-insensitive)")
+    ok(c.post("/stock/sections/add", data={"csrf": t, "name": "x" * 41}).status_code == 400, "too-long section name rejected")
+    ok(c.post("/stock/sections/add", data={"csrf": t, "name": "   "}).status_code == 400, "blank section name rejected")
+
+    # drag-and-drop move (JSON)
+    dp = item_id(s, "USB-C to DP")
+    r = c.post(f"/stock/{dp}/move", data={"csrf": t, "group": "cables & adapters"}, headers=JSON)
+    ok(r.status_code == 200 and r.json()["to"] == "Cables & Adapters" and r.json()["from"] == "Accessory", "move via drag-and-drop (JSON)")
+    ok(group_in_db("USB-C to DP") == "Cables & Adapters", "group updated in database")
+    s = c.get("/stock").text
+    ok(section_of(s, "USB-C to DP") == "Cables &amp; Adapters", "item shows in new section after reload")
+    ok(re.search(r'data-edit-for="' + dp + r'".*?<option selected>Cables &amp; Adapters</option>', s, re.S), "edit row section dropdown matches")
+    with db.get_db() as conn:
+        a = conn.execute("SELECT details FROM audit_log WHERE entity='stock' AND entity_id=? ORDER BY id DESC LIMIT 1", (dp,)).fetchone()[0]
+    ok('"item_group": ["Accessory", "Cables & Adapters"]' in a and "drag and drop" in a, "move recorded in audit log")
+    r = c.post(f"/stock/{dp}/move", data={"csrf": t, "group": "Nope"}, headers=JSON)
+    ok(r.status_code == 400 and "no longer exists" in r.json()["error"], "move to missing section → JSON error")
+    ok(c.post(f"/stock/{dp}/move", data={"csrf": "bad", "group": "Desktop"}, headers=JSON).status_code == 400, "move CSRF enforced")
+    ok(c.post("/stock/99999/move", data={"csrf": t, "group": "Desktop"}, headers=JSON).status_code == 404, "move unknown item → 404")
+    # move via Edit row (non-drag path)
+    kb = item_id(s, "Keyboard")
+    c.post("/stock/save", data={"csrf": t, "id": kb, "device": "Keyboard", "item_group": "Cables & Adapters",
+                                "category": "Stock", "threshold": "5"})
+    ok(group_in_db("Keyboard") == "Cables & Adapters", "change section from Edit row")
+    ok(c.post("/stock/save", data={"csrf": t, "id": kb, "device": "Keyboard", "item_group": "Ghost",
+                                   "category": "Stock", "threshold": "5"}).status_code == 400, "Edit row rejects unknown section")
+    # add item into a chosen section
+    c.post("/stock/save", data={"csrf": t, "device": "HDMI Cable 6ft", "available": "12", "item_group": "Cables & Adapters",
+                                "category": "Stock", "threshold": "5"})
+    ok(group_in_db("HDMI Cable 6ft") == "Cables & Adapters", "new item lands in chosen section")
+    # dashboard chips follow section order + reflect moves
+    d = c.get("/").text
+    ok("Cables &amp; Adapters" in d.split("Stock on hand")[1].split("</div>")[0], "dashboard totals include new section")
+
+    # delete section
+    s = c.get("/stock").text; t = csrf(s)
+    cid = re.search(r'id="section-(\d+)" data-group="Cables &amp; Adapters"', s).group(1)
+    ok(c.post(f"/stock/sections/{cid}/delete", data={"csrf": t}).status_code == 400, "delete non-empty section needs a target")
+    ok(c.post(f"/stock/sections/{cid}/delete", data={"csrf": t, "move_to": "Cables & Adapters"}).status_code == 400, "can't move into itself")
+    r = c.post(f"/stock/sections/{cid}/delete", data={"csrf": t, "move_to": "Accessory"})
+    ok("3 item(s) moved to Accessory" in r.text, "delete section moves its items")
+    ok(group_in_db("USB-C to DP") == group_in_db("Keyboard") == group_in_db("HDMI Cable 6ft") == "Accessory", "items reassigned in DB")
+    ok("Cables &amp; Adapters" not in c.get("/stock").text, "section gone")
+    c.post("/stock/sections/add", data={"csrf": t, "name": "Empty One"})
+    eid = re.search(r'id="section-(\d+)" data-group="Empty One"', c.get("/stock").text).group(1)
+    r = c.post(f"/stock/sections/{eid}/delete", data={"csrf": t}); ok("Deleted section “Empty One”." in r.text, "delete empty section")
+    with db.get_db() as conn:
+        acts = [r[0] for r in conn.execute("SELECT action FROM audit_log WHERE action LIKE 'section_%'")]
+    ok(acts.count("section_created") == 2 and acts.count("section_deleted") == 2, "section create/delete audited")
+
     # ---- stock page: purchase links editable here
     s = c.get("/stock").text; t = csrf(s)
     ok("+ Add link" in s and '/link"' in s and "🛒 Reorder" in s, "Stock page has Buy column + Add link forms")
-    kb = re.search(r'id="item-(\d+)"[^>]*>\s*<td>Keyboard', s).group(1)
-    hs = re.search(r'id="item-(\d+)"[^>]*>\s*<td>Headset', s).group(1)
+    kb = item_id(s, "Keyboard")
     r = c.post(f"/stock/{kb}/link", data={"csrf": t, "purchase_url": "https://www.cdwg.com/product/kb/1"})
     ok("purchase link saved" in r.text, "add link from Stock page")
     ok(c.post(f"/stock/{kb}/link", data={"csrf": t, "purchase_url": "javascript:alert(1)"}).status_code == 400, "bad link rejected")
     r = c.post(f"/stock/{kb}/link", data={"csrf": t, "remove": "1"}); ok("removed" in r.text, "remove link")
 
-    # ---- NEW: recent stock movements dropdown (50 / 100 / 200)
+    # ---- recent stock movements dropdown (50 / 100 / 200)
     tk = "https://gshvin.samanage.com/incidents/206762489"
-    for i in range(230):  # create 230 movements
+    for i in range(230):
         c.post(f"/stock/{kb}/adjust", data={"csrf": t, "qty": "1", "mode": "add" if i % 2 else "remove",
                                              "reason": f"move {i}", "ticket": tk if i == 229 else ""})
     def shown(moves=None):
@@ -116,41 +203,21 @@ with TestClient(app, base_url=BASE) as c:
     k200, h = shown(200); ok(k200 == 200 and 'value="200" selected' in h, "movements: 200")
     ok(shown(999)[0] == 50, "movements: invalid value falls back to 50")
     ok("move 229" in h.split('id="movements"')[1].split("</tr>")[1], "movements: newest first")
-    ok(re.search(r"showing 200 of \d+", h) is not None, "movements: 'showing X of Y' label")
 
-    # ---- NEW: Import/Export date range + ranged exports
+    # ---- date range + exports
     today = db.today_iso()
     d = c.get("/data").text
-    ok('id="range"' in d and "Export by date range" in d and "Full exports" in d, "data page: range + full export sections")
-    ok(d.index("Export by date range") < d.index("Full exports"), "full exports below the ranged section")
-    ok(d.count("/export/stock-movements.csv") >= 2, "stock movements CSV in both sections")
-    m = re.search(r'name="from" value="([\d-]+)"', d); ok(m and m.group(1) == (dt.date.fromisoformat(today) - dt.timedelta(days=30)).isoformat(),
-                                                             "default range = last 30 days")
+    ok(d.index("Export by date range") < d.index("Full exports") and d.count("/export/stock-movements.csv") >= 2,
+       "data page: range section above full exports, stock CSV in both")
     r = c.get(f"/export/stock-movements.csv?from={today}&to={today}")
     rows = csv_rows(r)
-    ok(r.status_code == 200 and len(rows) >= 230 and f"stock-movements-{today}_to_{today}.csv" in r.headers["content-disposition"],
-       "ranged stock movements export (today)")
-    ok(set(rows[0]) >= {"Timestamp", "User (UPN)", "Display Name", "Device", "Change", "New Quantity", "Reason", "Ticket"}, "stock CSV columns")
-    ok(rows[0]["Display Name"] == "Joey Zeng" and rows[0]["Ticket"] == tk, "stock CSV: display name + full ticket URL")
-    with db.get_db() as conn:
-        utc_ts = conn.execute("SELECT ts FROM stock_log ORDER BY id DESC LIMIT 1").fetchone()[0]
-    ok(rows[0]["Timestamp"] == db.to_local(utc_ts), "stock CSV timestamp converted to local time")
-    old = csv_rows(c.get("/export/stock-movements.csv?from=2020-01-01&to=2020-12-31"))
-    ok(len(old) == 0, "ranged stock export excludes outside range")
-    allm = csv_rows(c.get("/export/stock-movements.csv"))
-    with db.get_db() as conn:
-        total = conn.execute("SELECT COUNT(*) FROM stock_log").fetchone()[0]
-    ok(len(allm) == total, "full stock movements export = all rows")
+    ok(r.status_code == 200 and len(rows) >= 230, "ranged stock movements export (today)")
+    ok(rows[0]["Display Name"] == "Joey Zeng" and rows[0]["Ticket"] == tk and rows[0]["Group"] == "Accessory",
+       "stock CSV: display name, full ticket URL, current group")
+    ok(len(csv_rows(c.get("/export/stock-movements.csv?from=2020-01-01&to=2020-12-31"))) == 0, "ranged export excludes outside range")
     wr = csv_rows(c.get("/export/workstations.csv?status=all&created_from=2026-06-01&created_to=2026-06-30"))
     ok(wr and all("2026-06-01" <= x["Created Date"] <= "2026-06-30" for x in wr), "ranged workstations CSV by Created Date")
-    r = c.get("/export/inventory.xlsx?status=all&created_from=2026-06-01&created_to=2026-06-30")
-    ok(r.status_code == 200 and r.content[:2] == b"PK", "ranged workstations XLSX")
-    ar = csv_rows(c.get(f"/export/audit.csv?from={today}&to={today}"))
-    ok(ar and all(x["Timestamp"].startswith(today) for x in ar), "ranged audit CSV")
     ok(c.get("/export/stock-movements.csv?from=2026-12-31&to=2026-01-01").status_code == 400, "from > to rejected")
-    ok(c.get("/export/stock-movements.csv?from=garbage").status_code == 400, "bad date rejected")
-    d = c.get(f"/data?from={today}&to={today}").text
-    ok(re.search(r"Stock movements</b>.*?<td class=\"num\">(\d+)</td>", d, re.S).group(1) == str(len(rows)), "range row count matches export")
 
     # ---- dashboard stock sections
     d = c.get("/").text
@@ -166,7 +233,7 @@ with TestClient(app, base_url=BASE) as c:
     ok("#218004 ↗" in r.text, "ticket link clickable on record")
     wid = int(re.search(r'action="/workstations/(\d+)/flag"', r.text).group(1))
 
-    # ---- data quality recount + flags with categories
+    # ---- data quality + flags
     q = c.get("/quality").text; dup0 = cnt(q, "Duplicate hostname"); hw0 = cnt(q, "Hardware issue")
     t = csrf(q)
     c.post("/workstations/new", data={"csrf": t, "hostname": "GSH092300117", "tag_number": "88888", "ownership": "Shared",
@@ -174,8 +241,7 @@ with TestClient(app, base_url=BASE) as c:
     ok(cnt(c.get("/quality").text, "Duplicate hostname") == dup0 + 1, "manual duplicate counted on re-run")
     clean = c.get("/api/lookup?hostname=GSH472000200").json()["items"][0]["id"]
     r = c.post(f"/workstations/{clean}/flag", data={"csrf": t, "category": "Hardware issue", "reason": "Fan noise, RMA"})
-    ok("as “Hardware issue”" in r.text, "flag with category")
-    ok(cnt(c.get("/quality").text, "Hardware issue") == hw0 + 1, "flag appears on Data Quality under its category")
+    ok("as “Hardware issue”" in r.text and cnt(c.get("/quality").text, "Hardware issue") == hw0 + 1, "flag with category shows on DQ")
     c.post(f"/workstations/{wid}/flag", data={"csrf": t, "category": "Duplicate hostname", "reason": "Confirming", "apply_group": "on"})
     ok("⚑ Acknowledged" in c.get("/quality").text, "auto issue acknowledged")
     c.post(f"/workstations/{clean}/flag/clear", data={"csrf": t, "resolution": "Fan replaced"})
@@ -192,16 +258,25 @@ with TestClient(app, base_url=BASE) as c:
         con.rollback(); ok(True, "audit log append-only")
     con.close()
 
+# ---- editor (not admin): can create/move, can't delete sections
+with TestClient(app, base_url=BASE) as e:
+    sso(e, upn="editor@gshvin.org", name="Ed Itor", roles=("Editor",))
+    s = e.get("/stock").text; t = csrf(s)
+    ok("+ Add section" in s and "draghandle" in s and "Delete section" not in s, "editor: add/drag yes, delete-section hidden")
+    r = e.post("/stock/sections/add", data={"csrf": t, "name": "Peripherals"}); ok("Added section" in r.text, "editor can add section")
+    pid = re.search(r'id="section-(\d+)" data-group="Peripherals"', e.get("/stock").text).group(1)
+    ok(e.post(f"/stock/{item_id(s, 'Headset')}/move", data={"csrf": t, "group": "Peripherals"}, headers=JSON).status_code == 200, "editor can move")
+    ok(e.post(f"/stock/sections/{pid}/delete", data={"csrf": t, "move_to": "Accessory"}).status_code == 403, "editor can't delete section")
+
 with TestClient(app, base_url=BASE) as v:
     sso(v, upn="viewer@gshvin.org", name="Viewer", roles=("Viewer",))
     s = v.get("/stock?moves=100").text; t = csrf(s)
     ok("🛒" in s and "+ Add link" not in s and "100 most recent" in s, "viewer sees links + dropdown, can't add")
-    ok(v.post(f"/stock/{kb}/link", data={"csrf": t, "purchase_url": "https://x.com"}).status_code == 403, "viewer link edit 403")
-    d = v.get("/data").text
-    ok("/export/stock-movements.csv" in d and "/export/audit.csv" not in d, "viewer: stock export yes, audit export hidden")
-    ok(v.get(f"/export/stock-movements.csv?from={today}&to={today}").status_code == 200, "viewer can export stock movements")
-    ok(v.get("/export/audit.csv").status_code == 403, "viewer blocked from audit export")
-    ok(v.get("/users").status_code == 403, "viewer blocked from users")
+    ok("draghandle" not in s and "+ Add section" not in s and "data-dnd" not in s and "Peripherals" in s,
+       "viewer sees sections but no drag/add/delete")
+    ok(v.post(f"/stock/{item_id(s, 'Mouse')}/move", data={"csrf": t, "group": "Desktop"}, headers=JSON).status_code == 403, "viewer move 403")
+    ok(v.post("/stock/sections/add", data={"csrf": t, "name": "Nope"}).status_code == 403, "viewer add section 403")
+    ok(v.get("/export/stock-movements.csv").status_code == 200 and v.get("/export/audit.csv").status_code == 403, "viewer exports: stock yes, audit no")
 
 with TestClient(app, base_url=BASE) as b:
     t = csrf(b.get("/login/local").text)

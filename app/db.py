@@ -50,6 +50,13 @@ CREATE TABLE IF NOT EXISTS stock_items (
     threshold INTEGER NOT NULL DEFAULT 5,
     sort_order INTEGER, updated_at TEXT, updated_by TEXT
 );
+-- Stock page sections (an item's section = its item_group)
+CREATE TABLE IF NOT EXISTS stock_groups (
+    id INTEGER PRIMARY KEY,
+    name TEXT UNIQUE NOT NULL COLLATE NOCASE,
+    sort_order INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT, created_by TEXT
+);
 CREATE TABLE IF NOT EXISTS stock_log (
     id INTEGER PRIMARY KEY,
     item_id INTEGER REFERENCES stock_items(id) ON DELETE CASCADE,
@@ -110,6 +117,9 @@ CREATE UNIQUE INDEX IF NOT EXISTS ux_users_oid ON users(entra_oid) WHERE entra_o
 CREATE INDEX IF NOT EXISTS ix_audit_ts ON audit_log(ts);
 CREATE INDEX IF NOT EXISTS ix_audit_user ON audit_log(username);
 """
+
+# Default Stock page sections, created the first time the app starts with this version
+DEFAULT_GROUPS = ["Desktop", "Laptop", "Monitor", "Phone", "Accessory"]
 
 # One-time starter purchase links (applied once, only to items that don't already have a link).
 SEED_PURCHASE_URLS = {
@@ -187,7 +197,40 @@ def init_db():
             if col not in cols:
                 conn.execute(f"ALTER TABLE {table} ADD COLUMN {col} {decl}")
         conn.executescript(POST_MIGRATION)
+        seed_groups(conn)
         seed_purchase_urls(conn)
+
+
+# ------------------------------------------------------------------ stock sections (groups)
+def seed_groups(conn):
+    """Create the default sections once, then make sure every group used by an item has a section."""
+    if not get_setting_conn(conn, "groups_seeded"):
+        for name in DEFAULT_GROUPS:
+            ensure_group(conn, name, by="system")
+        conn.execute("INSERT OR REPLACE INTO settings(key,value) VALUES('groups_seeded','1')")
+    for r in conn.execute("SELECT DISTINCT item_group FROM stock_items WHERE item_group IS NOT NULL AND item_group != ''").fetchall():
+        ensure_group(conn, r["item_group"], by="system")
+
+
+def list_groups(conn) -> list[dict]:
+    return [dict(r) for r in conn.execute("SELECT * FROM stock_groups ORDER BY sort_order, id")]
+
+
+def ensure_group(conn, name: str, by: str = "system") -> str:
+    """Return the existing section's exact name (case-insensitive match) or create it at the end."""
+    name = " ".join((name or "").split())
+    row = conn.execute("SELECT name FROM stock_groups WHERE name=?", (name,)).fetchone()
+    if row:
+        return row["name"]
+    order = conn.execute("SELECT COALESCE(MAX(sort_order),0)+1 FROM stock_groups").fetchone()[0]
+    conn.execute("INSERT INTO stock_groups(name, sort_order, created_at, created_by) VALUES(?,?,?,?)",
+                 (name, order, now_iso(), by))
+    return name
+
+
+def get_setting_conn(conn, key):
+    row = conn.execute("SELECT value FROM settings WHERE key=?", (key,)).fetchone()
+    return row["value"] if row else None
 
 
 def seed_purchase_urls(conn):

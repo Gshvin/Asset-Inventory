@@ -33,6 +33,106 @@ document.addEventListener("DOMContentLoaded", () => {
     }
   }
 
+  // ---------------------------------------------------------------- Stock: drag items between sections
+  const table = document.querySelector("table.stock[data-dnd]");
+  if (table) {
+    const csrf = table.dataset.csrf;
+    const status = document.getElementById("dndstatus");
+    let dragRow = null;
+
+    const say = (msg, kind) => {
+      if (!status) return;
+      status.textContent = msg;
+      status.className = "flash " + (kind || "ok");
+      clearTimeout(say.t);
+      say.t = setTimeout(() => status.classList.add("hidden"), 5000);
+    };
+
+    const refreshSection = (tb) => {
+      const rows = tb.querySelectorAll("tr.itemrow");
+      let units = 0;
+      rows.forEach((r) => { units += parseInt(r.dataset.qty || "0", 10); });
+      const c = tb.querySelector("[data-count]");
+      if (c) c.textContent = `${rows.length} item${rows.length === 1 ? "" : "s"} · ${units} on hand`;
+      const empty = tb.querySelector("tr.emptyrow");
+      if (empty) empty.classList.toggle("hidden", rows.length > 0);
+      // the section can be deleted without moving anything once it's empty
+      const sel = tb.querySelector(".secdel select[name=move_to]");
+      if (sel) sel.required = rows.length > 0;
+      // update the header chip for this group
+      const chip = document.querySelector(`[data-total-group="${CSS.escape(tb.dataset.group)}"] b`);
+      if (chip) chip.textContent = units;
+    };
+
+    // only start a drag from the handle
+    table.addEventListener("pointerdown", (e) => {
+      const h = e.target.closest(".handle");
+      if (h) h.closest("tr.itemrow").draggable = true;
+    });
+    table.addEventListener("dragstart", (e) => {
+      const row = e.target.closest && e.target.closest("tr.itemrow");
+      if (!row || !row.draggable) { e.preventDefault(); return; }
+      dragRow = row;
+      row.classList.add("dragging");
+      e.dataTransfer.effectAllowed = "move";
+      e.dataTransfer.setData("text/plain", row.dataset.id);
+      table.classList.add("dragmode");
+    });
+    table.addEventListener("dragend", () => {
+      if (dragRow) { dragRow.classList.remove("dragging"); dragRow.draggable = false; }
+      dragRow = null;
+      table.classList.remove("dragmode");
+      table.querySelectorAll(".dropover").forEach((t) => t.classList.remove("dropover"));
+    });
+    table.querySelectorAll("tbody.stocksection").forEach((tb) => {
+      tb.addEventListener("dragover", (e) => {
+        if (!dragRow) return;
+        e.preventDefault();
+        e.dataTransfer.dropEffect = "move";
+        table.querySelectorAll(".dropover").forEach((t) => t !== tb && t.classList.remove("dropover"));
+        tb.classList.add("dropover");
+      });
+      tb.addEventListener("dragleave", (e) => {
+        if (!tb.contains(e.relatedTarget)) tb.classList.remove("dropover");
+      });
+      tb.addEventListener("drop", async (e) => {
+        e.preventDefault();
+        tb.classList.remove("dropover");
+        const row = dragRow;
+        if (!row) return;
+        const from = row.closest("tbody.stocksection");
+        if (from === tb) return;
+        const editRow = document.querySelector(`tr[data-edit-for="${row.dataset.id}"]`);
+        // optimistic move
+        const anchor = tb.querySelector("tr.emptyrow");
+        tb.insertBefore(row, anchor);
+        if (editRow) tb.insertBefore(editRow, anchor);
+        refreshSection(from); refreshSection(tb);
+        row.classList.add("moved");
+        try {
+          const body = new URLSearchParams({ csrf, group: tb.dataset.group });
+          const r = await fetch(`/stock/${row.dataset.id}/move`, {
+            method: "POST", body, credentials: "same-origin",
+            headers: { "Accept": "application/json" },
+          });
+          const data = await r.json().catch(() => ({}));
+          if (!r.ok) throw new Error(data.error || `Move failed (${r.status})`);
+          if (editRow) { const sel = editRow.querySelector("select[name=item_group]"); if (sel) sel.value = data.to; }
+          say(data.message || `Moved to ${data.to}.`, "ok");
+        } catch (err) {
+          // put it back
+          const back = from.querySelector("tr.emptyrow");
+          from.insertBefore(row, back);
+          if (editRow) from.insertBefore(editRow, back);
+          refreshSection(from); refreshSection(tb);
+          say(err.message || "Move failed. Reload the page and try again.", "error");
+        } finally {
+          setTimeout(() => row.classList.remove("moved"), 1500);
+        }
+      });
+    });
+  }
+
   // Import / Export: date range quick presets
   const rf = document.querySelector(".rangeform");
   if (rf) {

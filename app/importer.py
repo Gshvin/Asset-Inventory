@@ -249,6 +249,7 @@ def import_workbook(content: bytes, filename: str, username: str, source="upload
         if stock_items is not None:
             added = updated = 0
             for it in stock_items:
+                it["item_group"] = db.ensure_group(conn, it["item_group"], by=f"import:{username}")
                 ex = conn.execute("SELECT * FROM stock_items WHERE device=?", (it["device"],)).fetchone()
                 if ex:
                     delta = it["available"] - ex["available"]

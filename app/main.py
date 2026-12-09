@@ -39,6 +39,7 @@ REQUIRED_FIELDS = {
 
 # Stock page: how many recent movements to show
 MOVE_LIMITS = (50, 100, 200)
+SECTION_NAME_MAX = 40
 
 
 def _localize(obj):
@@ -137,6 +138,10 @@ def redirect(url: str):
     return RedirectResponse(url, status_code=303)
 
 
+def wants_json(request: Request) -> bool:
+    return "application/json" in request.headers.get("accept", "")
+
+
 def safe_next(nxt: str | None) -> str:
     return nxt if nxt and nxt.startswith("/") and not nxt.startswith("//") and not nxt.startswith("/\\") else "/"
 
@@ -186,6 +191,8 @@ def current_user(request: Request):
 def require(request: Request, role: str = "viewer"):
     u = current_user(request)
     if not u:
+        if wants_json(request):
+            raise HTTPException(401, "Your session expired. Reload the page and sign in again.")
         raise HTTPException(303, headers={"Location": "/login?" + urllib.parse.urlencode({"next": request.url.path})})
     if not auth.role_at_least(u["role"], role):
         raise HTTPException(403, f"This action requires the '{role}' role. Ask an Asset Tracker admin "
@@ -205,7 +212,7 @@ def render(request: Request, name: str, user=None, **ctx):
 async def http_exc(request: Request, exc: HTTPException):
     if exc.status_code == 303:
         return RedirectResponse(exc.headers["Location"], status_code=303)
-    if request.url.path.startswith("/api/"):
+    if request.url.path.startswith("/api/") or wants_json(request):
         return JSONResponse({"error": exc.detail}, status_code=exc.status_code)
     return templates.TemplateResponse(request, "error.html", {
         "code": exc.status_code, "detail": exc.detail, "user": None, "app_title": APP_TITLE,
@@ -466,6 +473,18 @@ async def change_password(request: Request):
 
 
 # ------------------------------------------------------------------ dashboard
+def group_totals_ordered(conn, stock):
+    """Units on hand per section (Stock category only), in section order."""
+    totals = defaultdict(int)
+    for s in stock:
+        if s["category"] == "Stock":
+            totals[s["item_group"] or "Other"] += s["available"]
+    order = [g["name"] for g in db.list_groups(conn)]
+    out = {g: totals[g] for g in order if g in totals}
+    out.update({g: n for g, n in totals.items() if g not in out})
+    return out
+
+
 @app.get("/")
 def dashboard(request: Request):
     user = require(request)
@@ -475,6 +494,7 @@ def dashboard(request: Request):
         retired = conn.execute("SELECT COUNT(*) FROM workstations WHERE status='Retired'").fetchone()[0]
         all_created = [r["created_date"] for r in conn.execute("SELECT created_date FROM workstations WHERE created_date IS NOT NULL")]
         stock = [dict(r) for r in conn.execute("SELECT * FROM stock_items ORDER BY sort_order, device")]
+        group_totals = group_totals_ordered(conn, stock)
         activity = [dict(r) for r in conn.execute(
             "SELECT * FROM audit_log WHERE entity IN ('workstation','stock','import','frequent_buy') ORDER BY id DESC LIMIT 12")]
         last_import = conn.execute("SELECT * FROM import_runs ORDER BY id DESC LIMIT 1").fetchone()
@@ -505,10 +525,6 @@ def dashboard(request: Request):
         dept[norm_key(r["department"]) or "(blank)"][(r["department"] or "(blank)").strip()] += 1
     top_depts = sorted(((c.most_common(1)[0][0], sum(c.values())) for c in dept.values()), key=lambda x: -x[1])[:12]
     dmax = max([c for _, c in top_depts] + [1])
-    group_totals = defaultdict(int)
-    for s in stock:
-        if s["category"] == "Stock":
-            group_totals[s["item_group"] or "Other"] += s["available"]
     low = [s for s in stock if s["category"] == "Stock" and s["available"] < s["threshold"]]
     # Same rule as the Stock page's "Getting low" badge: at/above threshold but under 2x threshold
     getting_low = [s for s in stock if s["category"] == "Stock"
@@ -525,7 +541,7 @@ def dashboard(request: Request):
     }
     return render(request, "dashboard.html", user, kpi=kpi, month_series=month_series, mmax=mmax,
                   top_depts=top_depts, dmax=dmax, low=low, getting_low=getting_low,
-                  group_totals=dict(group_totals), activity=activity,
+                  group_totals=group_totals, activity=activity,
                   last_import=dict(last_import) if last_import else None, locked=imports_locked(),
                   flagged=flagged[:15])
 
@@ -861,9 +877,6 @@ async def resolve_duplicate(request: Request):
 
 
 # ------------------------------------------------------------------ stock
-STOCK_GROUPS = ["Desktop", "Laptop", "Monitor", "Phone", "Accessory"]
-
-
 def stock_moves_query(conn, start=None, end=None, limit=None):
     """Stock movements, newest first. start/end are local calendar dates (inclusive)."""
     where, args = [], []
@@ -883,23 +896,38 @@ def stock_moves_query(conn, start=None, end=None, limit=None):
     return [dict(r) for r in conn.execute(sql, args)]
 
 
+def resolve_group(conn, name) -> str | None:
+    """Exact stored section name for `name` (case-insensitive), or None if no such section."""
+    row = conn.execute("SELECT name FROM stock_groups WHERE name=?", (" ".join((name or "").split()),)).fetchone()
+    return row["name"] if row else None
+
+
 @app.get("/stock")
 def stock_page(request: Request, moves: int = 50):
     user = require(request)
     if moves not in MOVE_LIMITS:
         moves = MOVE_LIMITS[0]
     with db.get_db() as conn:
-        items = [dict(r) for r in conn.execute("SELECT * FROM stock_items ORDER BY category DESC, sort_order, device")]
+        items = [dict(r) for r in conn.execute("SELECT * FROM stock_items ORDER BY sort_order, device")]
+        for s in items:  # any item whose group has no section yet gets one (keeps every item visible)
+            s["item_group"] = db.ensure_group(conn, s["item_group"] or "Accessory")
+        groups = db.list_groups(conn)
         logs = stock_moves_query(conn, limit=moves)
         total_moves = conn.execute("SELECT COUNT(*) FROM stock_log").fetchone()[0]
-    totals = defaultdict(int)
+        totals = group_totals_ordered(conn, items)
+    by_group = defaultdict(list)
     for s in items:
-        if s["category"] == "Stock":
-            totals[s["item_group"] or "Other"] += s["available"]
+        by_group[s["item_group"].lower()].append(s)
+    sections = []
+    for g in groups:
+        members = by_group.get(g["name"].lower(), [])
+        sections.append({"id": g["id"], "name": g["name"], "rows": members, "count": len(members),
+                         "units": sum(s["available"] for s in members if s["category"] == "Stock")})
     low_no_link = sum(1 for s in items if s["category"] == "Stock" and s["available"] < s["threshold"]
                       and not s.get("purchase_url"))
-    return render(request, "stock.html", user, items=items, logs=logs, totals=dict(totals), groups=STOCK_GROUPS,
-                  low_no_link=low_no_link, moves=moves, move_limits=MOVE_LIMITS, total_moves=total_moves)
+    return render(request, "stock.html", user, sections=sections, groups=[g["name"] for g in groups],
+                  logs=logs, totals=totals, low_no_link=low_no_link, moves=moves, move_limits=MOVE_LIMITS,
+                  total_moves=total_moves)
 
 
 @app.post("/stock/{item_id}/adjust")
@@ -941,13 +969,12 @@ async def stock_adjust(request: Request, item_id: int):
 
 @app.post("/stock/save")
 async def stock_save(request: Request):
-    """Add a new item (no id) or edit an existing item's details, including its purchase link."""
+    """Add a new item (no id) or edit an existing item's details, including its section and purchase link."""
     user = require(request, "editor")
     form = await form_checked(request)
     device = (form.get("device") or "").strip()
     if not device:
         raise HTTPException(400, "Device name is required.")
-    group = form.get("item_group") if form.get("item_group") in STOCK_GROUPS else importer.infer_group(device)
     category = "Non-stock" if form.get("category") == "Non-stock" else "Stock"
     purchase_url = clean_url(form.get("purchase_url"))
     try:
@@ -956,12 +983,18 @@ async def stock_save(request: Request):
         threshold = 5
     item_id = form.get("id")
     with db.get_db() as conn:
+        group = resolve_group(conn, form.get("item_group"))
+        if not group:
+            raise HTTPException(400, "Choose an existing section.")
         if item_id:
             old = conn.execute("SELECT * FROM stock_items WHERE id=?", (int(item_id),)).fetchone()
             if not old:
                 raise HTTPException(404, "Item not found.")
-            conn.execute("UPDATE stock_items SET device=?, item_group=?, category=?, threshold=?, purchase_url=?, updated_at=?, updated_by=? WHERE id=?",
-                         (device, group, category, threshold, purchase_url, db.now_iso(), user["username"], int(item_id)))
+            sort_order = old["sort_order"]
+            if (old["item_group"] or "").lower() != group.lower():  # moved: put it at the end of the new section
+                sort_order = conn.execute("SELECT COALESCE(MAX(sort_order),0)+1 FROM stock_items").fetchone()[0]
+            conn.execute("UPDATE stock_items SET device=?, item_group=?, category=?, threshold=?, purchase_url=?, sort_order=?, updated_at=?, updated_by=? WHERE id=?",
+                         (device, group, category, threshold, purchase_url, sort_order, db.now_iso(), user["username"], int(item_id)))
             changes = {k: [old[k], v] for k, v in (("device", device), ("item_group", group), ("category", category),
                                                    ("threshold", threshold), ("purchase_url", purchase_url))
                        if (old[k] or None) != (v or None)}
@@ -979,10 +1012,86 @@ async def stock_save(request: Request):
             conn.execute("INSERT INTO stock_log(item_id,ts,username,delta,new_qty,reason) VALUES(?,?,?,?,?,?)",
                          (cur.lastrowid, db.now_iso(), user["username"], qty, qty, "Item created"))
             db.audit(conn, user["username"], "stock", cur.lastrowid, "create",
-                     {"device": device, "qty": qty, "purchase_url": purchase_url})
+                     {"device": device, "qty": qty, "group": group, "purchase_url": purchase_url})
             target = cur.lastrowid
     flash(request, f"Saved {device}.")
     return redirect(f"/stock#item-{target}")
+
+
+@app.post("/stock/{item_id}/move")
+async def stock_move(request: Request, item_id: int):
+    """Drag-and-drop: move an item to another section (updates its group). Returns JSON for the page script."""
+    user = require(request, "editor")
+    form = await form_checked(request)
+    with db.get_db() as conn:
+        item = conn.execute("SELECT * FROM stock_items WHERE id=?", (item_id,)).fetchone()
+        if not item:
+            raise HTTPException(404, "Item not found.")
+        group = resolve_group(conn, form.get("group"))
+        if not group:
+            raise HTTPException(400, "That section no longer exists. Reload the page.")
+        old = item["item_group"]
+        if (old or "").lower() != group.lower():
+            order = conn.execute("SELECT COALESCE(MAX(sort_order),0)+1 FROM stock_items").fetchone()[0]
+            conn.execute("UPDATE stock_items SET item_group=?, sort_order=?, updated_at=?, updated_by=? WHERE id=?",
+                         (group, order, db.now_iso(), user["username"], item_id))
+            db.audit(conn, user["username"], "stock", item_id, "edit",
+                     {"device": item["device"], "item_group": [old, group], "via": "drag and drop"})
+    msg = f"Moved {item['device']} to {group}."
+    if wants_json(request):
+        return JSONResponse({"ok": True, "device": item["device"], "from": old, "to": group, "message": msg})
+    flash(request, msg)
+    return redirect(f"/stock#item-{item_id}")
+
+
+@app.post("/stock/sections/add")
+async def stock_section_add(request: Request):
+    user = require(request, "editor")
+    form = await form_checked(request)
+    name = " ".join((form.get("name") or "").split())
+    if not name:
+        raise HTTPException(400, "Enter a section name.")
+    if len(name) > SECTION_NAME_MAX:
+        raise HTTPException(400, f"Section names can be at most {SECTION_NAME_MAX} characters.")
+    with db.get_db() as conn:
+        if resolve_group(conn, name):
+            flash(request, f"A section named “{name}” already exists.", "error")
+            return redirect("/stock")
+        db.ensure_group(conn, name, by=user["username"])
+        gid = conn.execute("SELECT id FROM stock_groups WHERE name=?", (name,)).fetchone()["id"]
+        db.audit(conn, user["username"], "stock", None, "section_created", {"section": name})
+    flash(request, f"Added section “{name}”. Drag items into it.")
+    return redirect(f"/stock#section-{gid}")
+
+
+@app.post("/stock/sections/{gid}/delete")
+async def stock_section_delete(request: Request, gid: int):
+    """Delete a section. Items in it are moved to the chosen section first."""
+    user = require(request, "admin")
+    form = await form_checked(request)
+    with db.get_db() as conn:
+        sec = conn.execute("SELECT * FROM stock_groups WHERE id=?", (gid,)).fetchone()
+        if not sec:
+            raise HTTPException(404, "Section not found.")
+        if conn.execute("SELECT COUNT(*) FROM stock_groups").fetchone()[0] <= 1:
+            raise HTTPException(400, "You can't delete the last section.")
+        members = conn.execute("SELECT id, device FROM stock_items WHERE item_group=? COLLATE NOCASE",
+                               (sec["name"],)).fetchall()
+        target = None
+        if members:
+            target = resolve_group(conn, form.get("move_to"))
+            if not target or target.lower() == sec["name"].lower():
+                raise HTTPException(400, "Choose another section to move this section's items into.")
+            for m in members:
+                conn.execute("UPDATE stock_items SET item_group=?, updated_at=?, updated_by=? WHERE id=?",
+                             (target, db.now_iso(), user["username"], m["id"]))
+                db.audit(conn, user["username"], "stock", m["id"], "edit",
+                         {"device": m["device"], "item_group": [sec["name"], target], "via": "section deleted"})
+        conn.execute("DELETE FROM stock_groups WHERE id=?", (gid,))
+        db.audit(conn, user["username"], "stock", None, "section_deleted",
+                 {"section": sec["name"], "items_moved": len(members), "moved_to": target})
+    flash(request, f"Deleted section “{sec['name']}”" + (f"; {len(members)} item(s) moved to {target}." if members else "."))
+    return redirect("/stock")
 
 
 @app.post("/stock/{item_id}/link")
@@ -1080,7 +1189,6 @@ def data_page(request: Request):
             edits_since = conn.execute(
                 "SELECT COUNT(*) FROM audit_log WHERE entity IN ('workstation','stock','frequent_buy') AND ts > ?",
                 (runs[0]["ts"],)).fetchone()[0]
-        # Counts so you can see what each ranged export will contain before downloading
         s_utc, e_utc = db.local_date_to_utc(start), db.local_date_to_utc(end, end_of_day=True)
         range_counts = {
             "workstations": conn.execute("SELECT COUNT(*) FROM workstations WHERE created_date>=? AND created_date<=?",
@@ -1217,7 +1325,7 @@ def export_xlsx(request: Request):
     params.setdefault("status", "Active")
     with db.get_db() as conn:
         rows, *_ = query_workstations(conn, params, paginate=False)
-        stock = [dict(r) for r in conn.execute("SELECT * FROM stock_items ORDER BY category DESC, sort_order")]
+        stock = [dict(r) for r in conn.execute("SELECT * FROM stock_items ORDER BY item_group, sort_order")]
         buys = [dict(r) for r in conn.execute("SELECT * FROM frequent_buys ORDER BY category, sort_order")]
         db.audit(conn, user["username"], "export", None, "inventory_xlsx", {"rows": len(rows)})
     return Response(exporter.full_workbook(rows, stock, buys),
