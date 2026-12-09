@@ -33,6 +33,25 @@ document.addEventListener("DOMContentLoaded", () => {
     }
   }
 
+  // Import / Export: date range quick presets
+  const rf = document.querySelector(".rangeform");
+  if (rf) {
+    const fmt = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+    const from = rf.querySelector("input[name=from]"), to = rf.querySelector("input[name=to]");
+    rf.querySelectorAll("[data-range]").forEach((b) => b.addEventListener("click", () => {
+      const now = new Date(); let s, e = now;
+      const r = b.dataset.range;
+      if (r === "month") s = new Date(now.getFullYear(), now.getMonth(), 1);
+      else if (r === "lastmonth") { s = new Date(now.getFullYear(), now.getMonth() - 1, 1); e = new Date(now.getFullYear(), now.getMonth(), 0); }
+      else if (r === "year") s = new Date(now.getFullYear(), 0, 1);
+      else { s = new Date(now); s.setDate(s.getDate() - parseInt(r, 10)); }
+      from.value = fmt(s); to.value = fmt(e); rf.submit();
+    }));
+    rf.addEventListener("submit", (e) => {
+      if (from.value && to.value && from.value > to.value) { e.preventDefault(); alert("The From date is after the To date."); }
+    });
+  }
+
   // Data Quality: show what changed since the previous check (per browser)
   const q = document.getElementById("qdelta");
   if (q) {

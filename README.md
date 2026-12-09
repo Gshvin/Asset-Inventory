@@ -36,18 +36,29 @@ tests/                          sample workbook generator, fake Entra IdP, end-t
 | Dashboard | Counts, deployments by month, top departments, flagged workstations, stock below threshold and getting low (with Buy links), recent changes |
 | Workstations | Search, filter (department, ownership, status, flagged, created since), sort, export CSV/XLSX. Highlighted rows for flagged records |
 | Workstation record | Required fields (all except Ticket, Replaces hostname, Notes); clickable ticket link; retire/reactivate; change history; flag panel |
-| Flags | Flag a workstation with a **category** (any Data Quality type or Needs physical verification, Wrong owner or location, Hardware issue, Pending disposal, Loaner / temporary, Other), reason, ticket, follow-up date. Applies to duplicate groups. Shows on Data Quality, the list and the dashboard |
+| Flags | Flag with a **category**, reason, ticket, follow-up date. Applies to duplicate groups. Shows on Data Quality, the list and the dashboard |
 | Data Quality | Re-scans the database on every load; change counters since your last check; one-click duplicate resolution |
-| Stock | Issue / receive / recount with ticket and reason; reorder thresholds; **purchase link per item** (add, change, remove from the Buy column or the Edit row) |
+| Stock | Issue / receive / recount with ticket and reason; reorder thresholds; purchase link per item; **Recent stock movements** with a 50 / 100 / 200 selector |
+| Import / Export | Cutover workflow; **Export by date range** (stock movements, workstations created, audit log) with quick presets and row counts; **Full exports** (workbook, workstations, all stock movements, full audit log) |
 | Frequent Buys | Purchasing reference by category |
 | Audit log | Append-only (enforced by database triggers); filter by type, user, text, date; CSV export (admins) |
-| Time | Stored in UTC, shown in America/Indiana/Vincennes |
+| Time | Stored in UTC, shown and exported in America/Indiana/Vincennes |
+
+### Exports
+| Export | Range section | Full section | Who |
+|---|---|---|---|
+| Stock movements (.csv) | ✔ (movement date) | ✔ | Everyone |
+| Workstations (.csv / .xlsx) | ✔ (by Created Date, active + retired) | ✔ | Everyone |
+| Full workbook (.xlsx) | — | ✔ (active, or incl. retired) | Everyone |
+| Audit log (.csv) | ✔ | ✔ | Admins |
+
+Range dates are inclusive local calendar days. The page defaults to the last 30 days.
 
 ## Roles (Entra app roles)
 
 | Role | Can |
 |---|---|
-| Viewer | View, search, export; click ticket and purchase links |
+| Viewer | View, search, export (except audit log); click ticket and purchase links |
 | Editor | All Viewer rights, plus add/edit/retire workstations, flags, stock adjustments, purchase links, Frequent Buys |
 | Admin | All Editor rights, plus import, cutover lock/unlock, permanent deletes, Users page, audit export, backups |
 
@@ -67,17 +78,17 @@ tests/                          sample workbook generator, fake Entra IdP, end-t
 1. Commit changes to `main`.
 2. Stacks → asset-tracker → **Pull and redeploy**. The compose file uses `pull_policy: build` with no
    `image:` line, so Portainer rebuilds from the new code every time (Re-pull can be on or off).
-3. Press **Ctrl+F5** once in the browser. CSS/JS links are versioned (`?v=10`) so this is rarely needed.
+3. CSS/JS links are versioned (`?v=11`), so browsers pick up style changes automatically.
 4. Data lives in the `asset-tracker_asset-data` volume. **Never select "Remove volumes".**
 
-Database changes are applied automatically at startup (new columns are added; existing data is untouched).
+Database changes are applied automatically at startup (new columns/indexes are added; existing data is untouched).
 
 ### When uploading files to GitHub
 Upload the **contents** of the zip so paths match exactly, e.g. `app/templates/stock.html`, not
-`stock.html` at the repo root or `app/app/...`. After committing, verify on the host:
+`stock.html` at the repo root or `app/app/...`. After redeploying, verify on the host:
 ```bash
-docker exec asset-tracker grep -c "purchase_url" /app/app/db.py            # > 0
-docker exec asset-tracker grep -c "Add link" /app/app/templates/stock.html # > 0
+docker exec asset-tracker grep -c "stock-movements.csv" /app/app/main.py         # > 0
+docker exec asset-tracker grep -c "Export by date range" /app/app/templates/data.html  # > 0
 ```
 
 ## Settings worth knowing
@@ -91,7 +102,7 @@ docker exec asset-tracker grep -c "Add link" /app/app/templates/stock.html # > 0
 
 ## Service Desk / API
 * Deep link: `/lookup?q=GSH061000138`
-* Read-only JSON with `Authorization: Bearer $API_TOKEN`: `/api/lookup?hostname=…`, `/api/workstations?q=…`, `/api/stock` (includes purchase links)
+* Read-only JSON with `Authorization: Bearer $API_TOKEN`: `/api/lookup?hostname=…`, `/api/workstations?q=…`, `/api/stock`
 
 ## Backup & restore
 Automatic backups before every import and at cutover, plus **Import / Export → Take database backup now**.
@@ -103,5 +114,6 @@ To restore: stop the container, copy a backup over `inventory.db` in the volume,
 pip install -r requirements.txt
 python tests/make_sample.py tests/sample.xlsx   # synthetic workbook (no real data)
 python tests/test_all.py                        # end-to-end: SSO security, import, cutover, every page,
-                                                # stock links, flags, Data Quality, roles, audit log
+                                                # stock links, movement selector, ranged/full exports,
+                                                # flags, Data Quality, roles, audit log
 ```

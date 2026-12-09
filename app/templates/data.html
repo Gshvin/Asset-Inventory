@@ -18,14 +18,13 @@
   {% endif %}
 </section>
 
-<div class="grid2">
 <section class="card">
   <h2>Import Workstation Inventory.xlsx</h2>
   {% if locked %}
     <p class="muted">Imports are locked because the app is now the system of record. Re-importing would overwrite changes made in the app.</p>
     {% if user.role == 'admin' %}
     <details><summary class="small">Unlock imports (admin, audited)</summary>
-      <form method="post" action="/data/unlock" class="form compact" data-confirm="Unlock spreadsheet imports? This is recorded in the audit log.">
+      <form method="post" action="/data/unlock" class="form compact narrowform" data-confirm="Unlock spreadsheet imports? This is recorded in the audit log.">
         <input type="hidden" name="csrf" value="{{ csrf }}">
         <label>Reason <input name="reason" required minlength="5" placeholder="Why imports need to be re-enabled"></label>
         <button class="btn warn small">Unlock imports</button>
@@ -34,7 +33,7 @@
   {% elif user.role == 'admin' %}
     <p class="muted small">Reads the <b>Active</b>, <b>Stock</b>, and <b>Frequent Buys</b> tabs. Workstations and Frequent Buys are <b>replaced</b>. Stock counts are matched by device name. The database is backed up automatically first.</p>
     {% if runs and edits_since %}<div class="flash warn">{{ edits_since }} change(s) have been made in the app since the last import. Re-importing workstations will overwrite them.</div>{% endif %}
-    <form method="post" action="/data/import" enctype="multipart/form-data" class="form">
+    <form method="post" action="/data/import" enctype="multipart/form-data" class="form narrowform">
       <input type="hidden" name="csrf" value="{{ csrf }}">
       <input type="file" name="file" accept=".xlsx" required aria-label="Workbook">
       <div class="checks">
@@ -48,12 +47,59 @@
   {% else %}<p class="muted">Only admins can import.</p>{% endif %}
 </section>
 
-<section class="card">
-  <h2>Export</h2>
-  <p><a class="btn ghost" href="/export/inventory.xlsx">Full workbook (.xlsx)</a> <span class="muted small">Active + Stock + Frequent Buys, using the sheet's column layout.</span></p>
-  <p><a class="btn ghost" href="/export/inventory.xlsx?status=all">Workbook including retired</a></p>
-  <p><a class="btn ghost" href="/export/workstations.csv">Active workstations (.csv)</a></p>
-  {% if user.role == 'admin' %}<p><a class="btn ghost" href="/export/audit.csv">Full audit log (.csv)</a></p>{% endif %}
+<section class="card exportcard" id="range">
+  <h2>Export by date range</h2>
+  <form method="get" action="/data#range" class="rangeform">
+    <label class="small">From <input type="date" name="from" value="{{ range_from or '' }}" max="{{ today }}" required></label>
+    <label class="small">To <input type="date" name="to" value="{{ range_to or '' }}" max="{{ today }}" required></label>
+    <button class="btn ghost small">Update counts</button>
+    <span class="presets small">
+      Quick: <button type="button" class="link" data-range="7">Last 7 days</button> ·
+      <button type="button" class="link" data-range="30">Last 30 days</button> ·
+      <button type="button" class="link" data-range="month">This month</button> ·
+      <button type="button" class="link" data-range="lastmonth">Last month</button> ·
+      <button type="button" class="link" data-range="year">This year</button>
+    </span>
+  </form>
+  <p class="small muted">Dates are inclusive and use local time (America/Indiana/Vincennes). Showing <b>{{ range_from }}</b> through <b>{{ range_to }}</b>.</p>
+  <table class="tight exporttbl">
+    <thead><tr><th>Export</th><th>What's included</th><th class="num">Rows</th><th>Download</th></tr></thead>
+    <tbody>
+      <tr><td><b>Stock movements</b></td><td class="small muted">Every issue, receive and recount in the range, with who, reason and ticket</td>
+        <td class="num">{{ range_counts.moves }}</td>
+        <td><a class="btn ghost small" href="/export/stock-movements.csv?{{ rq }}">.csv</a></td></tr>
+      <tr><td><b>Workstations created</b></td><td class="small muted">Workstations whose Created Date falls in the range (active and retired)</td>
+        <td class="num">{{ range_counts.workstations }}</td>
+        <td class="nowrap"><a class="btn ghost small" href="/export/workstations.csv?{{ ws_rq }}">.csv</a>
+          <a class="btn ghost small" href="/export/inventory.xlsx?{{ ws_rq }}">.xlsx</a></td></tr>
+      {% if user.role == 'admin' %}
+      <tr><td><b>Audit log</b></td><td class="small muted">Every change, sign-in and export recorded in the range</td>
+        <td class="num">{{ range_counts.audit }}</td>
+        <td><a class="btn ghost small" href="/export/audit.csv?{{ rq }}">.csv</a></td></tr>
+      {% endif %}
+    </tbody>
+  </table>
+</section>
+
+<section class="card exportcard">
+  <h2>Full exports <small>everything, no date filter</small></h2>
+  <table class="tight exporttbl">
+    <thead><tr><th>Export</th><th>What's included</th><th>Download</th></tr></thead>
+    <tbody>
+      <tr><td><b>Full workbook</b></td><td class="small muted">Active workstations + Stock + Frequent Buys, in the sheet's column layout</td>
+        <td><a class="btn ghost small" href="/export/inventory.xlsx">.xlsx</a></td></tr>
+      <tr><td><b>Full workbook incl. retired</b></td><td class="small muted">Same as above, including retired/disposed workstations</td>
+        <td><a class="btn ghost small" href="/export/inventory.xlsx?status=all">.xlsx</a></td></tr>
+      <tr><td><b>Active workstations</b></td><td class="small muted">All active workstations</td>
+        <td><a class="btn ghost small" href="/export/workstations.csv">.csv</a></td></tr>
+      <tr><td><b>All stock movements</b></td><td class="small muted">The complete stock movement history</td>
+        <td><a class="btn ghost small" href="/export/stock-movements.csv">.csv</a></td></tr>
+      {% if user.role == 'admin' %}
+      <tr><td><b>Full audit log</b></td><td class="small muted">The complete append-only audit log</td>
+        <td><a class="btn ghost small" href="/export/audit.csv">.csv</a></td></tr>
+      {% endif %}
+    </tbody>
+  </table>
   <h3>Links for Service Desk / SWSD</h3>
   <p class="small">Open a device: <code>/lookup?q=&lt;hostname or tag&gt;</code><br>
      JSON (Bearer API token): <code>/api/lookup?hostname=…</code>, <code>/api/workstations?q=…</code>, <code>/api/stock</code></p>
@@ -61,7 +107,6 @@
   <form method="post" action="/data/backup"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="btn ghost small">Take database backup now</button></form>
   {% endif %}
 </section>
-</div>
 
 <section class="card">
   <h2>Import history</h2>

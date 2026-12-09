@@ -55,6 +55,7 @@ CREATE TABLE IF NOT EXISTS stock_log (
     item_id INTEGER REFERENCES stock_items(id) ON DELETE CASCADE,
     ts TEXT, username TEXT, delta INTEGER, new_qty INTEGER, reason TEXT, ticket TEXT
 );
+CREATE INDEX IF NOT EXISTS ix_stock_log_ts ON stock_log(ts);
 CREATE TABLE IF NOT EXISTS frequent_buys (
     id INTEGER PRIMARY KEY, category TEXT, item TEXT, url TEXT, comment TEXT, sort_order INTEGER
 );
@@ -144,6 +145,7 @@ def to_local(value):
 
 
 def local_date_to_utc(date_str: str, end_of_day=False) -> str | None:
+    """Local calendar date (YYYY-MM-DD) -> UTC timestamp bound for filtering."""
     try:
         d = dt.date.fromisoformat(date_str)
     except (TypeError, ValueError):

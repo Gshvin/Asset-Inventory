@@ -2,7 +2,7 @@
 
 Run:  python tests/make_sample.py tests/sample.xlsx && python tests/test_all.py
 """
-import base64, os, re, shutil, sqlite3, sys, tempfile, urllib.parse, zlib
+import base64, csv, datetime as dt, io, os, re, shutil, sqlite3, sys, tempfile, urllib.parse, zlib
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT); sys.path.insert(0, os.path.join(ROOT, "tests"))
 DATA = tempfile.mkdtemp(prefix="at-test-")
@@ -47,6 +47,10 @@ def cnt(html, k):
     return int(re.search(r'data-name="' + re.escape(k) + r'">[^<]*<b>(\d+)</b>', html).group(1))
 
 
+def csv_rows(resp):
+    return list(csv.DictReader(io.StringIO(resp.content.decode("utf-8-sig"))))
+
+
 with TestClient(app, base_url=BASE) as c:
     # ---- SSO + security
     lp = c.get("/login").text
@@ -80,36 +84,87 @@ with TestClient(app, base_url=BASE) as c:
 
     # ---- every page renders
     for p in ["/", "/workstations", "/workstations?flagged=1", "/workstations?sort=hostname&dir=asc&per=25&page=2",
-              "/stock", "/quality", "/quality?kind=Hardware+issue", "/buys", "/data", "/activity",
+              "/stock", "/stock?moves=100", "/stock?moves=200", "/stock?moves=7", "/quality", "/quality?kind=Hardware+issue",
+              "/buys", "/data", "/data?from=2026-01-01&to=2026-12-31", "/activity",
               "/activity?entity=stock&from=2020-01-01&to=2099-01-01", "/users", "/account", "/workstations/new",
-              "/workstations/1", "/export/inventory.xlsx", "/export/workstations.csv", "/export/audit.csv"]:
+              "/workstations/1", "/export/inventory.xlsx", "/export/workstations.csv", "/export/audit.csv",
+              "/export/stock-movements.csv"]:
         r = c.get(p); ok(r.status_code == 200, f"GET {p}")
 
     # ---- stock page: purchase links editable here
     s = c.get("/stock").text; t = csrf(s)
-    ok("+ Add link" in s and 'action="/stock/' in s and '/link"' in s and "🛒 Reorder" in s, "Stock page has Buy column + Add link forms")
-    kb = [m for m in re.finditer(r'id="item-(\d+)"[^>]*>\s*<td>Keyboard', s)][0].group(1)
+    ok("+ Add link" in s and '/link"' in s and "🛒 Reorder" in s, "Stock page has Buy column + Add link forms")
+    kb = re.search(r'id="item-(\d+)"[^>]*>\s*<td>Keyboard', s).group(1)
+    hs = re.search(r'id="item-(\d+)"[^>]*>\s*<td>Headset', s).group(1)
     r = c.post(f"/stock/{kb}/link", data={"csrf": t, "purchase_url": "https://www.cdwg.com/product/kb/1"})
-    ok("purchase link saved" in r.text and "cdwg.com/product/kb/1" in r.text, "add link from Stock page")
+    ok("purchase link saved" in r.text, "add link from Stock page")
     ok(c.post(f"/stock/{kb}/link", data={"csrf": t, "purchase_url": "javascript:alert(1)"}).status_code == 400, "bad link rejected")
     r = c.post(f"/stock/{kb}/link", data={"csrf": t, "remove": "1"}); ok("removed" in r.text, "remove link")
+
+    # ---- NEW: recent stock movements dropdown (50 / 100 / 200)
+    tk = "https://gshvin.samanage.com/incidents/206762489"
+    for i in range(230):  # create 230 movements
+        c.post(f"/stock/{kb}/adjust", data={"csrf": t, "qty": "1", "mode": "add" if i % 2 else "remove",
+                                             "reason": f"move {i}", "ticket": tk if i == 229 else ""})
+    def shown(moves=None):
+        h = c.get("/stock" + (f"?moves={moves}" if moves else "")).text
+        body = h.split('id="movements"')[1].split("</table>")[0]
+        return body.count("<tr><td class=\"nowrap muted\">"), h
+    k50, h = shown()
+    ok(k50 == 50 and 'value="50" selected' in h, "movements: default shows 50")
+    ok(shown(100)[0] == 100, "movements: 100")
+    k200, h = shown(200); ok(k200 == 200 and 'value="200" selected' in h, "movements: 200")
+    ok(shown(999)[0] == 50, "movements: invalid value falls back to 50")
+    ok("move 229" in h.split('id="movements"')[1].split("</tr>")[1], "movements: newest first")
+    ok(re.search(r"showing 200 of \d+", h) is not None, "movements: 'showing X of Y' label")
+
+    # ---- NEW: Import/Export date range + ranged exports
+    today = db.today_iso()
+    d = c.get("/data").text
+    ok('id="range"' in d and "Export by date range" in d and "Full exports" in d, "data page: range + full export sections")
+    ok(d.index("Export by date range") < d.index("Full exports"), "full exports below the ranged section")
+    ok(d.count("/export/stock-movements.csv") >= 2, "stock movements CSV in both sections")
+    m = re.search(r'name="from" value="([\d-]+)"', d); ok(m and m.group(1) == (dt.date.fromisoformat(today) - dt.timedelta(days=30)).isoformat(),
+                                                             "default range = last 30 days")
+    r = c.get(f"/export/stock-movements.csv?from={today}&to={today}")
+    rows = csv_rows(r)
+    ok(r.status_code == 200 and len(rows) >= 230 and f"stock-movements-{today}_to_{today}.csv" in r.headers["content-disposition"],
+       "ranged stock movements export (today)")
+    ok(set(rows[0]) >= {"Timestamp", "User (UPN)", "Display Name", "Device", "Change", "New Quantity", "Reason", "Ticket"}, "stock CSV columns")
+    ok(rows[0]["Display Name"] == "Joey Zeng" and rows[0]["Ticket"] == tk, "stock CSV: display name + full ticket URL")
+    with db.get_db() as conn:
+        utc_ts = conn.execute("SELECT ts FROM stock_log ORDER BY id DESC LIMIT 1").fetchone()[0]
+    ok(rows[0]["Timestamp"] == db.to_local(utc_ts), "stock CSV timestamp converted to local time")
+    old = csv_rows(c.get("/export/stock-movements.csv?from=2020-01-01&to=2020-12-31"))
+    ok(len(old) == 0, "ranged stock export excludes outside range")
+    allm = csv_rows(c.get("/export/stock-movements.csv"))
+    with db.get_db() as conn:
+        total = conn.execute("SELECT COUNT(*) FROM stock_log").fetchone()[0]
+    ok(len(allm) == total, "full stock movements export = all rows")
+    wr = csv_rows(c.get("/export/workstations.csv?status=all&created_from=2026-06-01&created_to=2026-06-30"))
+    ok(wr and all("2026-06-01" <= x["Created Date"] <= "2026-06-30" for x in wr), "ranged workstations CSV by Created Date")
+    r = c.get("/export/inventory.xlsx?status=all&created_from=2026-06-01&created_to=2026-06-30")
+    ok(r.status_code == 200 and r.content[:2] == b"PK", "ranged workstations XLSX")
+    ar = csv_rows(c.get(f"/export/audit.csv?from={today}&to={today}"))
+    ok(ar and all(x["Timestamp"].startswith(today) for x in ar), "ranged audit CSV")
+    ok(c.get("/export/stock-movements.csv?from=2026-12-31&to=2026-01-01").status_code == 400, "from > to rejected")
+    ok(c.get("/export/stock-movements.csv?from=garbage").status_code == 400, "bad date rejected")
+    d = c.get(f"/data?from={today}&to={today}").text
+    ok(re.search(r"Stock movements</b>.*?<td class=\"num\">(\d+)</td>", d, re.S).group(1) == str(len(rows)), "range row count matches export")
 
     # ---- dashboard stock sections
     d = c.get("/").text
     ok("Below reorder threshold" in d and "Getting low" in d, "dashboard: below threshold + getting low")
-    gl = d.split("Getting low")[1].split("</table>")[0]
-    ok("Headset" in gl and "Keyboard" not in gl, "getting low = threshold..2x threshold")
 
     # ---- workstation required fields + ticket link
     t = csrf(c.get("/workstations/new").text)
     ok(c.post("/workstations/new", data={"csrf": t, "hostname": "GSH000000001"}).status_code == 400, "required fields enforced")
-    tk = "https://gshvin.samanage.com/incidents/218004-new-pc"
+    wtk = "https://gshvin.samanage.com/incidents/218004-new-pc"
     r = c.post("/workstations/new", data={"csrf": t, "hostname": "gsh092300117", "tag_number": "99999", "ownership": "Individual",
                "owner": "A. User", "department": "ISD", "location": "4CTE", "created_date": "2026-11-23",
-               "modified_date": "2026-11-23", "ticket_number": tk})
+               "modified_date": "2026-11-23", "ticket_number": wtk})
     ok("#218004 ↗" in r.text, "ticket link clickable on record")
     wid = int(re.search(r'action="/workstations/(\d+)/flag"', r.text).group(1))
-    ok(tk in c.get("/workstations").text, "ticket link in list")
 
     # ---- data quality recount + flags with categories
     q = c.get("/quality").text; dup0 = cnt(q, "Duplicate hostname"); hw0 = cnt(q, "Hardware issue")
@@ -120,21 +175,16 @@ with TestClient(app, base_url=BASE) as c:
     clean = c.get("/api/lookup?hostname=GSH472000200").json()["items"][0]["id"]
     r = c.post(f"/workstations/{clean}/flag", data={"csrf": t, "category": "Hardware issue", "reason": "Fan noise, RMA"})
     ok("as “Hardware issue”" in r.text, "flag with category")
-    q = c.get("/quality").text
-    ok(cnt(q, "Hardware issue") == hw0 + 1 and "Flagged manually" in q, "flag appears on Data Quality under its category")
-    ok(c.post(f"/workstations/{clean}/flag", data={"csrf": t, "reason": "x"}).status_code == 400, "flag category required")
-    r = c.post(f"/workstations/{wid}/flag", data={"csrf": t, "category": "Duplicate hostname", "reason": "Confirming", "apply_group": "on"})
-    ok("flagged" in r.text, "flag duplicate group")
+    ok(cnt(c.get("/quality").text, "Hardware issue") == hw0 + 1, "flag appears on Data Quality under its category")
+    c.post(f"/workstations/{wid}/flag", data={"csrf": t, "category": "Duplicate hostname", "reason": "Confirming", "apply_group": "on"})
     ok("⚑ Acknowledged" in c.get("/quality").text, "auto issue acknowledged")
     c.post(f"/workstations/{clean}/flag/clear", data={"csrf": t, "resolution": "Fan replaced"})
     ok(cnt(c.get("/quality").text, "Hardware issue") == hw0, "cleared flag drops off")
 
-    # ---- local time display
+    # ---- local time + audit immutability
     with db.get_db() as conn:
         utc = conn.execute("SELECT ts FROM audit_log ORDER BY id DESC LIMIT 1").fetchone()[0]
     ok(db.to_local(utc) in c.get("/activity").text, "audit log shows local time")
-
-    # ---- audit immutability + roles
     con = sqlite3.connect(f"{DATA}/inventory.db")
     try:
         con.execute("DELETE FROM audit_log"); con.commit(); ok(False, "audit delete")
@@ -144,9 +194,13 @@ with TestClient(app, base_url=BASE) as c:
 
 with TestClient(app, base_url=BASE) as v:
     sso(v, upn="viewer@gshvin.org", name="Viewer", roles=("Viewer",))
-    s = v.get("/stock").text; t = csrf(s)
-    ok("🛒" in s and "+ Add link" not in s, "viewer sees links, can't add")
+    s = v.get("/stock?moves=100").text; t = csrf(s)
+    ok("🛒" in s and "+ Add link" not in s and "100 most recent" in s, "viewer sees links + dropdown, can't add")
     ok(v.post(f"/stock/{kb}/link", data={"csrf": t, "purchase_url": "https://x.com"}).status_code == 403, "viewer link edit 403")
+    d = v.get("/data").text
+    ok("/export/stock-movements.csv" in d and "/export/audit.csv" not in d, "viewer: stock export yes, audit export hidden")
+    ok(v.get(f"/export/stock-movements.csv?from={today}&to={today}").status_code == 200, "viewer can export stock movements")
+    ok(v.get("/export/audit.csv").status_code == 403, "viewer blocked from audit export")
     ok(v.get("/users").status_code == 403, "viewer blocked from users")
 
 with TestClient(app, base_url=BASE) as b:

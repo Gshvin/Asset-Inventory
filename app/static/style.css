@@ -186,3 +186,18 @@ table.stocktbl { table-layout: fixed; }
 table.stocktbl th:nth-child(1) { width: 40%; }
 table.stocktbl th:nth-child(2), table.stocktbl th:nth-child(3) { width: 17%; }
 table.stocktbl th:nth-child(4) { width: 26%; }
+
+/* Stock movements: count selector + scrolling list */
+.cardhead { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; margin-bottom: 8px; }
+.cardhead h2 { margin: 0; }
+.movesform label { display: inline-flex; align-items: center; gap: 6px; color: var(--muted); font-weight: 600; }
+.movescroll { max-height: 640px; overflow-y: auto; }
+
+/* Import / Export */
+.narrowform { max-width: 640px; }
+.rangeform { display: flex; flex-wrap: wrap; gap: 10px; align-items: flex-end; margin-bottom: 6px; }
+.rangeform label { display: flex; flex-direction: column; gap: 4px; color: var(--muted); font-weight: 600; }
+.rangeform .presets { align-self: center; color: var(--muted); }
+table.exporttbl td { vertical-align: middle; }
+table.exporttbl td:first-child { white-space: nowrap; }
+.exportcard h3 { margin-top: 18px; }

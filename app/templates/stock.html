@@ -80,8 +80,17 @@
   </form>
 </section>
 {% endif %}
-<section class="card">
-  <h2>Recent stock movements</h2>
+<section class="card" id="movements">
+  <div class="cardhead">
+    <h2>Recent stock movements <small>showing {{ logs|length }} of {{ total_moves }}</small></h2>
+    <form method="get" action="/stock#movements" class="inline movesform">
+      <label class="small">Show
+        <select name="moves" data-autosubmit aria-label="Number of recent movements to show">
+          {% for n in move_limits %}<option value="{{ n }}" {{ 'selected' if moves == n }}>{{ n }} most recent</option>{% endfor %}
+        </select></label>
+    </form>
+  </div>
+  <div class="tablewrap movescroll">
   <table class="tight">
     <thead><tr><th>When</th><th>Who</th><th>Device</th><th class="num">Δ</th><th class="num">New</th><th>Reason</th><th>Ticket</th></tr></thead>
     <tbody>{% for l in logs %}<tr><td class="nowrap muted">{{ l.ts }}</td><td title="{{ l.username }}">{{ l.display_name or l.username }}</td><td>{{ l.device }}</td>
@@ -89,6 +98,8 @@
       <td>{{ l.reason or '' }}</td><td class="mono nowrap">{{ l.ticket | ticket }}</td></tr>
     {% else %}<tr><td colspan="7" class="muted">No movements yet.</td></tr>{% endfor %}</tbody>
   </table>
+  </div>
+  <p class="small muted">Need more history or a specific period? <a href="/data#range">Export stock movements by date range</a> or <a href="/export/stock-movements.csv">download all (.csv)</a>.</p>
 </section>
 </div>
 {% endblock %}

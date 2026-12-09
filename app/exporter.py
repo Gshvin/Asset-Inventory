@@ -19,6 +19,9 @@ WS_HEADERS = [
 AUDIT_HEADERS = [("Timestamp", "ts"), ("User (UPN)", "username"), ("Display Name", "actor_name"),
                  ("IP Address", "ip"), ("Type", "entity"), ("Record ID", "entity_id"),
                  ("Action", "action"), ("Details", "details"), ("User Agent", "user_agent")]
+STOCK_MOVE_HEADERS = [("Timestamp", "ts"), ("User (UPN)", "username"), ("Display Name", "display_name"),
+                      ("Device", "device"), ("Group", "item_group"), ("Change", "delta"), ("New Quantity", "new_qty"),
+                      ("Reason", "reason"), ("Ticket", "ticket")]
 DATE_FIELDS = {"created_date", "modified_date", "retired_date"}
 HDR_FONT = Font(name="Arial", bold=True, color="FFFFFF")
 HDR_FILL = PatternFill("solid", fgColor="4472C4")
@@ -33,7 +36,7 @@ def _csv(headers, rows) -> bytes:
     w.writerow([h for h, _ in headers])
     for r in rows:
         w.writerow(["" if r.get(f) is None else r.get(f) for _, f in headers])
-    return ("\ufeff" + buf.getvalue()).encode("utf-8")
+    return ("\ufeff" + buf.getvalue()).encode("utf-8")  # BOM so Excel opens UTF-8 cleanly
 
 
 def workstations_csv(rows) -> bytes:
@@ -42,6 +45,11 @@ def workstations_csv(rows) -> bytes:
 
 def audit_csv(rows) -> bytes:
     return _csv(AUDIT_HEADERS, rows)
+
+
+def stock_moves_csv(rows) -> bytes:
+    """Stock movement log. Expects local-time 'ts' and full ticket URLs already applied."""
+    return _csv(STOCK_MOVE_HEADERS, rows)
 
 
 def _style_header(ws, ncols):

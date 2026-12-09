@@ -37,6 +37,9 @@ REQUIRED_FIELDS = {
     "created_date": "Created Date", "modified_date": "Last Modified Date",
 }
 
+# Stock page: how many recent movements to show
+MOVE_LIMITS = (50, 100, 200)
+
 
 def _localize(obj):
     if isinstance(obj, dict):
@@ -255,6 +258,32 @@ def clean_url(value) -> str | None:
     if not v.lower().startswith(("http://", "https://")) or len(v) > 2000 or any(c.isspace() for c in v):
         raise HTTPException(400, "Purchase link must be a full web address starting with https://")
     return v
+
+
+def date_range(params) -> tuple[str | None, str | None]:
+    """Validated local-calendar date range from ?from=YYYY-MM-DD&to=YYYY-MM-DD (either may be blank)."""
+    out = []
+    for key in ("from", "to"):
+        v = (params.get(key) or "").strip()
+        if v:
+            try:
+                dt.date.fromisoformat(v)
+            except ValueError:
+                raise HTTPException(400, f"Invalid '{key}' date: {v}. Use the date picker.")
+        out.append(v or None)
+    if out[0] and out[1] and out[0] > out[1]:
+        raise HTTPException(400, "The 'From' date is after the 'To' date.")
+    return out[0], out[1]
+
+
+def range_suffix(start, end) -> str:
+    if start and end:
+        return f"{start}_to_{end}"
+    if start:
+        return f"from-{start}"
+    if end:
+        return f"through-{end}"
+    return db.today_iso()
 
 
 def start_session(request: Request, u: dict, method: str):
@@ -526,6 +555,13 @@ def query_workstations(conn, params, paginate=True):
     if params.get("since"):
         where.append("created_date>=?")
         args.append(params["since"])
+    # Date range on Created Date (used by the ranged exports)
+    if params.get("created_from"):
+        where.append("created_date>=?")
+        args.append(params["created_from"])
+    if params.get("created_to"):
+        where.append("created_date<=?")
+        args.append(params["created_to"])
     if params.get("flagged") == "1":
         where.append("id IN (SELECT ws_id FROM ws_flags WHERE active=1)")
     elif params.get("flagged") == "overdue":
@@ -828,14 +864,34 @@ async def resolve_duplicate(request: Request):
 STOCK_GROUPS = ["Desktop", "Laptop", "Monitor", "Phone", "Accessory"]
 
 
+def stock_moves_query(conn, start=None, end=None, limit=None):
+    """Stock movements, newest first. start/end are local calendar dates (inclusive)."""
+    where, args = [], []
+    s = db.local_date_to_utc(start) if start else None
+    e = db.local_date_to_utc(end, end_of_day=True) if end else None
+    if s:
+        where.append("l.ts >= ?")
+        args.append(s)
+    if e:
+        where.append("l.ts < ?")
+        args.append(e)
+    sql = ("SELECT l.*, s.device, s.item_group, u.display_name FROM stock_log l "
+           "JOIN stock_items s ON s.id=l.item_id LEFT JOIN users u ON u.username=l.username "
+           f"{'WHERE ' + ' AND '.join(where) if where else ''} ORDER BY l.id DESC")
+    if limit:
+        sql += f" LIMIT {int(limit)}"
+    return [dict(r) for r in conn.execute(sql, args)]
+
+
 @app.get("/stock")
-def stock_page(request: Request):
+def stock_page(request: Request, moves: int = 50):
     user = require(request)
+    if moves not in MOVE_LIMITS:
+        moves = MOVE_LIMITS[0]
     with db.get_db() as conn:
         items = [dict(r) for r in conn.execute("SELECT * FROM stock_items ORDER BY category DESC, sort_order, device")]
-        logs = [dict(r) for r in conn.execute(
-            "SELECT l.*, s.device, u.display_name FROM stock_log l JOIN stock_items s ON s.id=l.item_id "
-            "LEFT JOIN users u ON u.username=l.username ORDER BY l.id DESC LIMIT 100")]
+        logs = stock_moves_query(conn, limit=moves)
+        total_moves = conn.execute("SELECT COUNT(*) FROM stock_log").fetchone()[0]
     totals = defaultdict(int)
     for s in items:
         if s["category"] == "Stock":
@@ -843,7 +899,7 @@ def stock_page(request: Request):
     low_no_link = sum(1 for s in items if s["category"] == "Stock" and s["available"] < s["threshold"]
                       and not s.get("purchase_url"))
     return render(request, "stock.html", user, items=items, logs=logs, totals=dict(totals), groups=STOCK_GROUPS,
-                  low_no_link=low_no_link)
+                  low_no_link=low_no_link, moves=moves, move_limits=MOVE_LIMITS, total_moves=total_moves)
 
 
 @app.post("/stock/{item_id}/adjust")
@@ -1013,6 +1069,10 @@ async def buys_delete(request: Request, buy_id: int):
 @app.get("/data")
 def data_page(request: Request):
     user = require(request)
+    start, end = date_range(request.query_params)
+    if not start and not end:  # default range: last 30 days
+        end = db.today_iso()
+        start = (dt.date.fromisoformat(end) - dt.timedelta(days=30)).isoformat()
     with db.get_db() as conn:
         runs = [dict(r) for r in conn.execute("SELECT * FROM import_runs ORDER BY id DESC LIMIT 15")]
         edits_since = 0
@@ -1020,10 +1080,21 @@ def data_page(request: Request):
             edits_since = conn.execute(
                 "SELECT COUNT(*) FROM audit_log WHERE entity IN ('workstation','stock','frequent_buy') AND ts > ?",
                 (runs[0]["ts"],)).fetchone()[0]
+        # Counts so you can see what each ranged export will contain before downloading
+        s_utc, e_utc = db.local_date_to_utc(start), db.local_date_to_utc(end, end_of_day=True)
+        range_counts = {
+            "workstations": conn.execute("SELECT COUNT(*) FROM workstations WHERE created_date>=? AND created_date<=?",
+                                         (start, end)).fetchone()[0],
+            "moves": conn.execute("SELECT COUNT(*) FROM stock_log WHERE ts>=? AND ts<?", (s_utc, e_utc)).fetchone()[0],
+            "audit": conn.execute("SELECT COUNT(*) FROM audit_log WHERE ts>=? AND ts<?", (s_utc, e_utc)).fetchone()[0],
+        }
     for r in runs:
         r["summary_obj"] = json.loads(r["summary"]) if r["summary"] else {}
+    rq = urllib.parse.urlencode({"from": start, "to": end})
     return render(request, "data.html", user, runs=runs, locked=imports_locked(), edits_since=edits_since,
-                  locked_info=db.get_setting("imports_locked_info"))
+                  locked_info=db.get_setting("imports_locked_info"), range_from=start, range_to=end,
+                  range_counts=range_counts, rq=rq,
+                  ws_rq=urllib.parse.urlencode({"status": "all", "created_from": start, "created_to": end}))
 
 
 @app.post("/data/import")
@@ -1117,16 +1188,26 @@ async def data_backup(request: Request):
     return redirect("/data")
 
 
+def _ws_export_name(params, ext):
+    if params.get("created_from") or params.get("created_to"):
+        return f"workstations-created-{range_suffix(params.get('created_from'), params.get('created_to'))}.{ext}"
+    return f"workstations-{db.today_iso()}.{ext}"
+
+
 @app.get("/export/workstations.csv")
 def export_csv(request: Request):
     user = require(request)
+    params = dict(request.query_params)
+    for k in ("created_from", "created_to"):
+        if params.get(k):
+            date_range({"from": params[k]})  # validates the date
     with db.get_db() as conn:
-        rows, *_ = query_workstations(conn, dict(request.query_params), paginate=False)
-        db.audit(conn, user["username"], "export", None, "workstations_csv", {"rows": len(rows), "filters": dict(request.query_params)})
+        rows, *_ = query_workstations(conn, params, paginate=False)
+        db.audit(conn, user["username"], "export", None, "workstations_csv", {"rows": len(rows), "filters": params})
     for r in rows:  # CSV can't hold hyperlinks: export the full ticket URL
         r["ticket_number"] = tickets.url(r["ticket_number"]) or r["ticket_number"]
-    return Response(exporter.workstations_csv(rows), media_type="text/csv",
-                    headers={"Content-Disposition": f'attachment; filename="workstations-{db.today_iso()}.csv"'})
+    return Response(exporter.workstations_csv(_localize(rows)), media_type="text/csv",
+                    headers={"Content-Disposition": f'attachment; filename="{_ws_export_name(params, "csv")}"'})
 
 
 @app.get("/export/inventory.xlsx")
@@ -1142,6 +1223,23 @@ def export_xlsx(request: Request):
     return Response(exporter.full_workbook(rows, stock, buys),
                     media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
                     headers={"Content-Disposition": f'attachment; filename="Workstation Inventory export {db.today_iso()}.xlsx"'})
+
+
+@app.get("/export/stock-movements.csv")
+def export_stock_moves(request: Request):
+    """All stock movements, or only those in ?from=&to= (local calendar dates, inclusive)."""
+    user = require(request)
+    start, end = date_range(request.query_params)
+    with db.get_db() as conn:
+        rows = stock_moves_query(conn, start, end)
+        db.audit(conn, user["username"], "export", None, "stock_movements_csv",
+                 {"rows": len(rows), "from": start, "to": end})
+    for r in rows:
+        r["ticket"] = tickets.url(r["ticket"]) or r["ticket"]
+        r["display_name"] = r.get("display_name") or r["username"]
+    name = "stock-movements-" + (range_suffix(start, end) if (start or end) else f"all-{db.today_iso()}")
+    return Response(exporter.stock_moves_csv(_localize(rows)), media_type="text/csv",
+                    headers={"Content-Disposition": f'attachment; filename="{name}.csv"'})
 
 
 # ------------------------------------------------------------------ audit log
@@ -1194,11 +1292,13 @@ def activity(request: Request):
 def export_audit(request: Request):
     user = require(request, "admin")
     p = dict(request.query_params)
+    start, end = date_range(p)
     with db.get_db() as conn:
         rows = audit_query(conn, p)
         db.audit(conn, user["username"], "export", None, "audit_csv", {"rows": len(rows), "filters": p})
+    name = "asset-tracker-audit-" + (range_suffix(start, end) if (start or end) else f"all-{db.today_iso()}")
     return Response(exporter.audit_csv(_localize(rows)), media_type="text/csv",
-                    headers={"Content-Disposition": f'attachment; filename="asset-tracker-audit-{db.today_iso()}.csv"'})
+                    headers={"Content-Disposition": f'attachment; filename="{name}.csv"'})
 
 
 # ------------------------------------------------------------------ users
