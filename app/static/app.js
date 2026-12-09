@@ -7,7 +7,10 @@ document.addEventListener("DOMContentLoaded", () => {
   document.querySelectorAll("[data-toggle]").forEach((b) =>
     b.addEventListener("click", () => {
       const t = document.getElementById(b.dataset.toggle);
-      if (t) t.classList.toggle("hidden");
+      if (!t) return;
+      t.classList.toggle("hidden");
+      const input = t.querySelector("input[type=url], input:not([type=hidden])");
+      if (input && !t.classList.contains("hidden")) input.focus();
     }));
   document.querySelectorAll("tr[data-href]").forEach((tr) =>
     tr.addEventListener("click", (e) => {
@@ -19,6 +22,16 @@ document.addEventListener("DOMContentLoaded", () => {
   document.addEventListener("keydown", (e) => {
     if (e.key === "/" && quick && !e.target.closest("input,textarea,select")) { e.preventDefault(); quick.focus(); }
   });
+
+  // Deep link to a stock row (e.g. from the dashboard "+ Add link"): highlight it and open its link form
+  if (location.hash && location.hash.startsWith("#item-")) {
+    const row = document.getElementById(location.hash.slice(1));
+    if (row) {
+      row.classList.add("target");
+      const lf = row.querySelector(".linkform.hidden");
+      if (lf && !row.querySelector(".buylink")) { lf.classList.remove("hidden"); const i = lf.querySelector("input[type=url]"); if (i) i.focus(); }
+    }
+  }
 
   // Data Quality: show what changed since the previous check (per browser)
   const q = document.getElementById("qdelta");

@@ -1,7 +1,7 @@
 """Ticket number helpers: a ticket can be stored as a link (https://...) or a plain number.
 
-Plain numbers are turned into links when TICKET_URL_TEMPLATE is set, e.g.
-  TICKET_URL_TEMPLATE=https://gshvin.samanage.com/incidents/{ticket}
+Plain numbers become links when TICKET_URL_TEMPLATE is set, e.g.
+  TICKET_URL_TEMPLATE=https://<your-swsd-url>/incidents/{ticket}
 Only http/https links are ever rendered as clickable.
 """
 import os
@@ -39,7 +39,7 @@ def label(v):
 
 
 def html(v):
-    """Jinja filter: clickable ticket link (opens in a new tab) or plain text."""
+    """Jinja filter: clickable ticket link (new tab) or plain text."""
     if not v:
         return ""
     u = url(v)
@@ -50,7 +50,7 @@ def html(v):
 
 
 def valid(v) -> bool:
-    """A ticket value is valid if it's a number or an http(s) link."""
+    """Valid if blank, a number, N/A, or an http(s) link."""
     if not v:
         return True
     v = str(v).strip()

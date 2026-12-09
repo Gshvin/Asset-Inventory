@@ -160,6 +160,7 @@ def parse_stock(wb):
     c_cat = headers.index("category") if "category" in headers else None
     c_grp = headers.index("group") if "group" in headers else None
     c_thr = headers.index("threshold") if "threshold" in headers else None
+    c_url = headers.index("purchase link") if "purchase link" in headers else None
     items, category, order = [], "Stock", 0
     for r_idx, row in enumerate(ws.iter_rows(min_row=hdr_idx + 1, values_only=True), start=hdr_idx + 1):
         dev = clean_text(row[c_dev]) if c_dev < len(row) else None
@@ -185,6 +186,10 @@ def parse_stock(wb):
                 item["threshold"] = int(row[c_thr])
             except (TypeError, ValueError):
                 pass
+        if c_url is not None and c_url < len(row):
+            u = clean_text(row[c_url])
+            if u and u.lower().startswith(("http://", "https://")):
+                item["purchase_url"] = u
         items.append(item)
     return items, warnings
 
@@ -249,18 +254,18 @@ def import_workbook(content: bytes, filename: str, username: str, source="upload
                     delta = it["available"] - ex["available"]
                     conn.execute("UPDATE stock_items SET available=?, category=?, sort_order=?, "
                                  "item_group=COALESCE(item_group, ?), threshold=COALESCE(?, threshold), "
-                                 "updated_at=?, updated_by=? WHERE id=?",
+                                 "purchase_url=COALESCE(purchase_url, ?), updated_at=?, updated_by=? WHERE id=?",
                                  (it["available"], it["category"], it["sort_order"], it["item_group"],
-                                  it.get("threshold"), now, f"import:{username}", ex["id"]))
+                                  it.get("threshold"), it.get("purchase_url"), now, f"import:{username}", ex["id"]))
                     if delta:
                         conn.execute("INSERT INTO stock_log(item_id,ts,username,delta,new_qty,reason) VALUES(?,?,?,?,?,?)",
                                      (ex["id"], now, username, delta, it["available"], f"Imported from {filename}"))
                     updated += 1
                 else:
-                    cur = conn.execute("INSERT INTO stock_items(device,available,item_group,category,threshold,sort_order,updated_at,updated_by) "
-                                       "VALUES(?,?,?,?,?,?,?,?)",
+                    cur = conn.execute("INSERT INTO stock_items(device,available,item_group,category,threshold,sort_order,purchase_url,updated_at,updated_by) "
+                                       "VALUES(?,?,?,?,?,?,?,?,?)",
                                        (it["device"], it["available"], it["item_group"], it["category"],
-                                        it.get("threshold", 5), it["sort_order"], now, f"import:{username}"))
+                                        it.get("threshold", 5), it["sort_order"], it.get("purchase_url"), now, f"import:{username}"))
                     conn.execute("INSERT INTO stock_log(item_id,ts,username,delta,new_qty,reason) VALUES(?,?,?,?,?,?)",
                                  (cur.lastrowid, now, username, it["available"], it["available"], f"Initial import from {filename}"))
                     added += 1

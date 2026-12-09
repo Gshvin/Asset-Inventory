@@ -3,9 +3,8 @@
 Security controls (in addition to python3-saml's strict validation of signature, issuer,
 audience, destination/recipient, and time conditions):
   * Assertions must be signed (SHA-256; deprecated algorithms rejected).
-  * InResponseTo must match an AuthnRequest this app issued in the last 10 minutes, and each
-    request ID is single-use. Unsolicited (IdP-initiated) responses are rejected unless
-    SAML_ALLOW_IDP_INITIATED=true.
+  * InResponseTo must match an AuthnRequest this app issued in the last 10 minutes; single-use.
+  * Unsolicited (IdP-initiated) responses are rejected unless SAML_ALLOW_IDP_INITIATED=true.
   * Assertion IDs are cached until NotOnOrAfter to block replay.
   * URLs are built from SAML_SP_BASE_URL, never from request Host headers.
 """
@@ -80,7 +79,6 @@ def map_role(values: list[str]) -> str | None:
     return None
 
 
-# ------------------------------------------------------------------ IdP metadata
 def _metadata_cache_path():
     return os.path.join(db.DATA_DIR, "idp-metadata.xml")
 
@@ -128,8 +126,7 @@ def settings(refresh: bool = False) -> dict:
             "wantAssertionsSigned": True,
             "wantMessagesSigned": False,
             "wantNameId": True,
-            # Must be False for Entra: otherwise MFA/passwordless/WHfB logins are refused
-            "requestedAuthnContext": False,
+            "requestedAuthnContext": False,  # don't block MFA / passwordless / WHfB
             "signatureAlgorithm": C.RSA_SHA256,
             "digestAlgorithm": C.SHA256,
             "rejectDeprecatedAlgorithm": True,
@@ -140,7 +137,7 @@ def settings(refresh: bool = False) -> dict:
         idp = MetaParser.parse(_load_idp_metadata_xml(), required_sso_binding=C.BINDING_HTTP_REDIRECT)
     except Exception:
         if _settings_cache is not None:
-            return _settings_cache  # keep last good config
+            return _settings_cache
         raise
     if not (idp.get("idp", {}).get("x509cert") or idp.get("idp", {}).get("x509certMulti")):
         raise RuntimeError("IdP metadata has no signing certificate")
@@ -170,13 +167,8 @@ def sp_metadata_xml() -> str:
     return xml
 
 
-# ------------------------------------------------------------------ flows
 def start_login(next_path: str) -> str:
-    """Return the Entra redirect URL and remember the AuthnRequest ID server-side.
-
-    The ID is stored in the DB (not the session) because the ACS POST arrives cross-site from
-    login.microsoftonline.com, where a SameSite=Lax session cookie is not sent.
-    """
+    """Return the Entra redirect URL; the AuthnRequest ID is stored server-side (DB)."""
     auth = OneLogin_Saml2_Auth(_request_data("/saml/login"), settings())
     url = auth.login(return_to=None)
     req_id = auth.get_last_request_id()

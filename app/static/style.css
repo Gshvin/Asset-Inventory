@@ -179,6 +179,7 @@ a.buylink.urgent:hover { background: #fff; }
 .linkform input[type=url] { width: 280px; }
 .inlineform label.grow { flex: 1; min-width: 260px; }
 .inlineform label.grow input { width: 100%; }
+tr.target td { outline: 2px solid var(--blue-2); outline-offset: -2px; }
 
 /* Dashboard stock tables: identical column widths so the two tables line up */
 table.stocktbl { table-layout: fixed; }

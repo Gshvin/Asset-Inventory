@@ -29,7 +29,7 @@
 </section>
 <section class="card narrow">
   <h2>{{ 'Add break-glass admin' if sso else 'Add local user' }}</h2>
-  {% if sso %}<p class="muted small">For emergency access only, e.g. during an Entra outage. Store the password in the Desktop Support / IS vault. Every sign-in is flagged in the audit log.</p>{% endif %}
+  {% if sso %}<p class="muted small">For emergency access only, e.g. during an Entra outage. Store the password in the IS vault. Every sign-in is flagged in the audit log.</p>{% endif %}
   <form method="post" action="/users/save" class="form">
     <input type="hidden" name="csrf" value="{{ csrf }}">
     <div class="row2"><label>Username <input name="username" required autocomplete="off"></label>

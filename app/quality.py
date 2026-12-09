@@ -1,8 +1,8 @@
 """Data-quality checks for the active workstation list (recomputed from the database on every page load).
 
 Automatic checks find problems in the data. Manual flags add issues too: when someone flags a
-workstation, they pick a category (any automatic check type, or one of the manual-only categories
-below) and the record is listed under that category on the Data Quality page.
+workstation, they pick a category (any automatic check type, or a manual-only category) and the
+record is listed under that category on the Data Quality page.
 """
 import re
 from collections import defaultdict
@@ -93,7 +93,6 @@ def find_issues(rows, flags=None):
                 others = ", ".join(o["hostname"] or "—" for o in group if o["id"] != g["id"])
                 issues.append(_issue("Duplicate tag number", g, f"Also on: {others}"))
 
-    # Manual flags: list the record under the flag's category unless an automatic check already does
     if flags:
         auto = {(i["id"], i["kind"]) for i in issues}
         has_auto = {i["id"] for i in issues}
@@ -103,7 +102,7 @@ def find_issues(rows, flags=None):
                 continue
             cat = f.get("category") if f.get("category") in CHECKS else None
             if cat is None and r["id"] in has_auto:
-                continue  # older flag with no category on a record that already has issues
+                continue
             cat = cat or "Other"
             if (r["id"], cat) in auto:
                 continue

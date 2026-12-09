@@ -61,6 +61,7 @@ def _secret_key() -> str:
 
 
 async def _metadata_refresh_loop():
+    """Re-read Entra federation metadata every 12h so signing-certificate rollovers are picked up."""
     while True:
         await asyncio.sleep(12 * 3600)
         try:
@@ -113,6 +114,7 @@ templates.env.filters["host"] = _host
 
 @app.middleware("http")
 async def request_context(request: Request, call_next):
+    # Client IP is the real user IP when uvicorn trusts the reverse proxy (FORWARDED_ALLOW_IPS)
     db.AUDIT_CTX.set({"ip": request.client.host if request.client else None,
                       "user_agent": request.headers.get("user-agent")})
     resp = await call_next(request)
@@ -123,7 +125,7 @@ async def request_context(request: Request, call_next):
         "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; "
         "frame-ancestors 'none'; form-action 'self' https://login.microsoftonline.com")
     if not request.url.path.startswith("/static"):
-        resp.headers["Cache-Control"] = "no-store"
+        resp.headers["Cache-Control"] = "no-store"  # live inventory: never serve pages from cache
     return resp
 
 
@@ -161,7 +163,7 @@ def current_user(request: Request):
     u = request.session.get("user")
     if not u:
         return None
-    with db.get_db() as conn:
+    with db.get_db() as conn:  # re-checked every request: deactivation/role changes apply immediately
         row = conn.execute("SELECT id, username, role, active, display_name, auth_source FROM users WHERE id=?",
                            (u["id"],)).fetchone()
     if not row or not row["active"]:
@@ -189,7 +191,7 @@ def require(request: Request, role: str = "viewer"):
 
 
 def render(request: Request, name: str, user=None, **ctx):
-    ctx = _localize(ctx)
+    ctx = _localize(ctx)  # all displayed timestamps → local time
     ctx.update(user=user, app_title=APP_TITLE, org_name=ORG_NAME, sso=SSO,
                csrf=csrf_token(request), flashes=request.session.pop("flash", []), path=request.url.path,
                today=db.today_iso())
@@ -228,7 +230,7 @@ def clean_form_ws(form, *, is_new: bool) -> dict:
         rec["hostname"] = rec["hostname"].replace(" ", "").upper()
     required = dict(REQUIRED_FIELDS)
     if not is_new:
-        required.pop("modified_date")
+        required.pop("modified_date")  # set automatically on save
     missing = [label for f, label in required.items() if not rec[f]]
     if missing:
         raise HTTPException(400, "Required field(s) missing: " + ", ".join(missing) + ".")
@@ -263,6 +265,7 @@ def start_session(request: Request, u: dict, method: str):
 
 # ------------------------------------------------------------------ flags
 def active_flags(conn) -> dict:
+    """{ws_id: flag dict} for every active flag, with an 'overdue' marker."""
     today = db.today_iso()
     out = {}
     for r in conn.execute("SELECT * FROM ws_flags WHERE active=1"):
@@ -274,6 +277,7 @@ def active_flags(conn) -> dict:
 
 
 def _same_host_active(conn, ws_id):
+    """Other active records sharing this workstation's hostname (a duplicate group)."""
     row = conn.execute("SELECT hostname FROM workstations WHERE id=?", (ws_id,)).fetchone()
     if not row or not row["hostname"]:
         return []
@@ -303,6 +307,7 @@ def login_page(request: Request, next: str = "/"):
 
 @app.get("/login/local")
 def login_local_page(request: Request, next: str = "/"):
+    """Break-glass local admin login (SSO mode) — e.g. during an Entra outage."""
     if SSO and not saml.allow_local_breakglass():
         raise HTTPException(404, "Not found")
     return render(request, "login.html", next=safe_next(next), show_local=True, breakglass=SSO)
@@ -350,6 +355,7 @@ def saml_login(request: Request, next: str = "/"):
 
 @app.post("/saml/acs")
 async def saml_acs(request: Request):
+    """Assertion Consumer Service — Entra posts the signed SAMLResponse here (no CSRF token by design)."""
     if not SSO:
         raise HTTPException(404, "Not found")
     form = await request.form()
@@ -368,7 +374,7 @@ async def saml_acs(request: Request):
     role = saml.map_role(role_values)
     u, reason = auth.upsert_saml_user(ident, role, saml.role_source(), saml.default_role())
     if not u:
-        with db.get_db() as conn:
+        with db.get_db() as conn:  # commit the audit row BEFORE raising
             db.audit(conn, ident["upn"], "auth", None, "sso_login_denied",
                      {"reason": reason, "oid": ident.get("oid"), "claims": role_values[:20]}, actor_name=ident.get("name"))
         msg = ("Your account is not assigned a role for the Asset Tracker. Ask an admin to assign you "
@@ -566,8 +572,8 @@ def ws_new(request: Request):
     blank = {f: None for f in db.WS_FIELDS}
     blank.update(created_date=db.today_iso(), modified_date=db.today_iso(), id=None, status="Active")
     return render(request, "workstation_form.html", user, ws=blank, depts=depts, history=[], related=[],
-                  flag=None, flag_history=[], ws_issues=[], group_ids=[], categories=category_groups(),
-                  checks=quality.CHECKS, flag_cat=None)
+                  flag=None, flag_history=[], ws_issues=[], issue_kinds=[], group_ids=[],
+                  categories=category_groups(), checks=quality.CHECKS, flag_cat=None)
 
 
 @app.post("/workstations/new")
@@ -615,7 +621,7 @@ def ws_detail(request: Request, ws_id: int, flag_cat: str = ""):
         flags = active_flags(conn)
         flag_history = [dict(f) for f in conn.execute(
             "SELECT * FROM ws_flags WHERE ws_id=? AND active=0 ORDER BY id DESC", (ws_id,))]
-        auto_issues, _ = quality.find_issues(active_rows(conn))
+        auto_issues, _ = quality.find_issues(active_rows(conn))  # automatic checks only
         group_ids = _same_host_active(conn, ws_id) if row["status"] == "Active" else []
     for h in history:
         h["details_obj"] = json.loads(h["details"]) if h["details"] else None
@@ -656,6 +662,7 @@ async def ws_update(request: Request, ws_id: int):
 
 @app.post("/workstations/{ws_id}/flag")
 async def ws_flag(request: Request, ws_id: int):
+    """Set or update the warning flag. Applies to the whole duplicate-hostname group when checked."""
     user = require(request, "editor")
     form = await form_checked(request)
     category = (form.get("category") or "").strip()
@@ -833,7 +840,8 @@ def stock_page(request: Request):
     for s in items:
         if s["category"] == "Stock":
             totals[s["item_group"] or "Other"] += s["available"]
-    low_no_link = sum(1 for s in items if s["category"] == "Stock" and s["available"] < s["threshold"] and not s["purchase_url"])
+    low_no_link = sum(1 for s in items if s["category"] == "Stock" and s["available"] < s["threshold"]
+                      and not s.get("purchase_url"))
     return render(request, "stock.html", user, items=items, logs=logs, totals=dict(totals), groups=STOCK_GROUPS,
                   low_no_link=low_no_link)
 
@@ -872,11 +880,12 @@ async def stock_adjust(request: Request, item_id: int):
         db.audit(conn, user["username"], "stock", item_id, "adjust",
                  {"device": item["device"], "from": item["available"], "to": new_qty, "reason": reason, "ticket": ticket})
     flash(request, f"{item['device']}: {item['available']} → {new_qty}.")
-    return redirect("/stock")
+    return redirect(f"/stock#item-{item_id}")
 
 
 @app.post("/stock/save")
 async def stock_save(request: Request):
+    """Add a new item (no id) or edit an existing item's details, including its purchase link."""
     user = require(request, "editor")
     form = await form_checked(request)
     device = (form.get("device") or "").strip()
@@ -902,6 +911,7 @@ async def stock_save(request: Request):
                        if (old[k] or None) != (v or None)}
             if changes:
                 db.audit(conn, user["username"], "stock", int(item_id), "edit", changes)
+            target = int(item_id)
         else:
             try:
                 qty = max(int(form.get("available") or 0), 0)
@@ -914,8 +924,9 @@ async def stock_save(request: Request):
                          (cur.lastrowid, db.now_iso(), user["username"], qty, qty, "Item created"))
             db.audit(conn, user["username"], "stock", cur.lastrowid, "create",
                      {"device": device, "qty": qty, "purchase_url": purchase_url})
+            target = cur.lastrowid
     flash(request, f"Saved {device}.")
-    return redirect("/stock")
+    return redirect(f"/stock#item-{target}")
 
 
 @app.post("/stock/{item_id}/link")
@@ -959,7 +970,7 @@ def buys_page(request: Request):
         rows = [dict(r) for r in conn.execute("SELECT * FROM frequent_buys ORDER BY category, sort_order")]
     for r in rows:
         if r["url"] and not r["url"].lower().startswith(("http://", "https://")):
-            r["url"] = None
+            r["url"] = None  # never render javascript:/file: links
     grouped = defaultdict(list)
     for r in rows:
         grouped[(r["category"] or "Other").strip()].append(r)
@@ -1048,6 +1059,7 @@ async def data_import(request: Request):
     with db.get_db() as conn:
         db.seed_purchase_urls(conn)  # newly imported stock items may match a starter link
         if form.get("do_workstations"):
+            # Workstation rows were replaced (IDs changed): retire flags that pointed at old IDs
             n = conn.execute("UPDATE ws_flags SET active=0, cleared_at=?, cleared_by=?, cleared_by_name=?, "
                              "resolution='Cleared by spreadsheet re-import' WHERE active=1",
                              (db.now_iso(), user["username"], user["name"])).rowcount
@@ -1066,6 +1078,7 @@ async def data_import(request: Request):
 
 @app.post("/data/lock")
 async def data_lock(request: Request):
+    """Finalize cutover: the app becomes the system of record; spreadsheet imports are disabled."""
     user = require(request, "admin")
     await form_checked(request)
     path = db.backup("cutover")
@@ -1110,7 +1123,7 @@ def export_csv(request: Request):
     with db.get_db() as conn:
         rows, *_ = query_workstations(conn, dict(request.query_params), paginate=False)
         db.audit(conn, user["username"], "export", None, "workstations_csv", {"rows": len(rows), "filters": dict(request.query_params)})
-    for r in rows:
+    for r in rows:  # CSV can't hold hyperlinks: export the full ticket URL
         r["ticket_number"] = tickets.url(r["ticket_number"]) or r["ticket_number"]
     return Response(exporter.workstations_csv(rows), media_type="text/csv",
                     headers={"Content-Disposition": f'attachment; filename="workstations-{db.today_iso()}.csv"'})
@@ -1217,9 +1230,9 @@ async def users_save(request: Request):
             if uid == user["id"] and (role != "admin" or not active):
                 raise HTTPException(400, "You can't remove your own admin role or deactivate yourself.")
             if target["auth_source"] == "saml" and SSO and saml.role_source() == "entra":
-                role = target["role"]
+                role = target["role"]  # roles come from Entra app-role assignments
             if target["auth_source"] == "local" and SSO:
-                role = "admin"
+                role = "admin"  # local accounts are break-glass admins only
             conn.execute("UPDATE users SET role=?, active=? WHERE id=?", (role, active, uid))
             if pw:
                 if target["auth_source"] != "local":
@@ -1305,6 +1318,7 @@ def api_stock(request: Request):
 
 @app.get("/lookup")
 def lookup_redirect(request: Request, q: str = ""):
+    """Deep link for Service Desk: /lookup?q=GSH061000138 → record (or search results)."""
     require(request)
     q = q.strip()
     with db.get_db() as conn:

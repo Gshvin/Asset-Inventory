@@ -19,7 +19,7 @@
     <td><b>{{ a.actor_name or a.username }}</b>{% if a.actor_name and a.actor_name != a.username %}<div class="muted small">{{ a.username }}</div>{% endif %}</td>
     <td class="mono small">{{ a.ip or '' }}</td><td>{{ a.entity }}</td>
     <td>{% if a.action in ('login_failed','sso_login_rejected','sso_login_denied','breakglass_login','imports_unlocked','delete') %}<span class="badge high">{{ a.action }}</span>{% else %}{{ a.action }}{% endif %}</td>
-    <td>{% if a.entity == 'workstation' and a.entity_id %}<a href="/workstations/{{ a.entity_id }}">#{{ a.entity_id }}</a>{% elif a.entity_id %}#{{ a.entity_id }}{% endif %}</td>
+    <td>{% if a.entity == 'workstation' and a.entity_id %}<a href="/workstations/{{ a.entity_id }}">#{{ a.entity_id }}</a>{% elif a.entity == 'stock' and a.entity_id %}<a href="/stock#item-{{ a.entity_id }}">#{{ a.entity_id }}</a>{% elif a.entity_id %}#{{ a.entity_id }}{% endif %}</td>
     <td class="small">{% if a.action == 'update' and a.details_obj is mapping %}
         {% for f, ch in a.details_obj.items() %}{% if ch is sequence and ch is not string and ch|length == 2 %}
           <div><code>{{ f }}</code>:

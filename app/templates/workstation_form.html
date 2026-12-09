@@ -21,7 +21,7 @@
       {% if flag.follow_up %} · follow up by <b class="{{ 'neg' if flag.overdue }}">{{ flag.follow_up }}</b>{% endif %}
       {% if flag.ticket %} · ticket {{ flag.ticket | ticket }}{% endif %}
     </div>
-    {% if ws.status == 'Active' and flag.category not in issue_kinds and flag.category in (categories['Data Quality issue types']) %}
+    {% if ws.status == 'Active' and flag.category not in issue_kinds and flag.category in categories['Data Quality issue types'] %}
       <div class="flagresolved">✔ The “{{ flag.category }}” check no longer finds a problem on this record. If the work is done, clear the flag.</div>
     {% endif %}
   </div>
@@ -109,9 +109,7 @@
     </form>
     {% endif %}
   </section>
-  {% endif %}
 
-  {% if can_edit %}
   <section class="card">
     {% if ws.status == 'Active' %}
     <h2>Retire / dispose</h2>

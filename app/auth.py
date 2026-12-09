@@ -82,11 +82,7 @@ def ensure_bootstrap_admin():
 
 
 def upsert_saml_user(ident: dict, role: str | None, role_source: str, default_role: str):
-    """Provision/refresh an Entra user on SAML login.
-
-    ident: {upn, oid, name, email}. Users are matched on Entra object ID (stable even if the
-    UPN changes), falling back to UPN. Returns (user_dict | None, reason).
-    """
+    """Provision/refresh an Entra user on SAML login. Matched on Entra object ID, then UPN."""
     with db.get_db() as conn:
         row = None
         if ident.get("oid"):
@@ -98,7 +94,7 @@ def upsert_saml_user(ident: dict, role: str | None, role_source: str, default_ro
             if role is None:
                 return None, "no_role"
             new_role = role
-        else:  # roles managed in the app
+        else:
             new_role = row["role"] if row else default_role
 
         now = db.now_iso()

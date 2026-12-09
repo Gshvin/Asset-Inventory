@@ -83,19 +83,21 @@ def full_workbook(ws_rows, stock_rows, buy_rows) -> bytes:
         ws.column_dimensions[get_column_letter(i)].width = wdt
 
     st = wb.create_sheet("Stock")
-    st.append(["Device", "Available", "Group", "Category", "Threshold"])
+    st.append(["Device", "Available", "Group", "Category", "Threshold", "Purchase Link"])
     for s in stock_rows:
-        st.append([s["device"], s["available"], s["item_group"], s["category"], s["threshold"]])
+        st.append([s["device"], s["available"], s["item_group"], s["category"], s["threshold"], s.get("purchase_url")])
+        if s.get("purchase_url"):
+            st.cell(row=st.max_row, column=6).hyperlink = s["purchase_url"]
         if s["category"] == "Stock" and s["available"] < s["threshold"]:
-            for c in range(1, 6):
+            for c in range(1, 7):
                 st.cell(row=st.max_row, column=c).fill = LOW_FILL
     for row in st.iter_rows(min_row=2):
         for cell in row:
-            cell.font = BODY_FONT
-    _style_header(st, 5)
-    for col, wdt in zip("ABCDE", (32, 11, 12, 12, 11)):
+            cell.font = LINK_FONT if cell.hyperlink else BODY_FONT
+    _style_header(st, 6)
+    for col, wdt in zip("ABCDEF", (32, 11, 12, 12, 11, 60)):
         st.column_dimensions[col].width = wdt
-    st.cell(row=1, column=7, value="Rows shaded red are below their reorder threshold.").font = Font(name="Arial", italic=True, size=9)
+    st.cell(row=1, column=8, value="Rows shaded red are below their reorder threshold.").font = Font(name="Arial", italic=True, size=9)
 
     fb = wb.create_sheet("Frequent Buys")
     fb.append(["Category", "Item", "Comment"])

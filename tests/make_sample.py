@@ -28,7 +28,7 @@ ws.add_table(Table(displayName="WorkstationInventory", ref=f"A1:J{ws.max_row}"))
 st = wb.create_sheet("Stock")
 st.append(["Device","Available",None,"Total Monitor",None,None,"Total Desktop","Total Laptop"])
 for n,q in [("Tiny",5),("Mini + GMKtech",27),("Misc Desktop",13),("ACE Magic",11),("Surface",5),("Laptop",9),("Monitor (HDMI)",20),("Monitor",6),
-            ("Keyboard",19),("Mouse",9),("Desktop Speaker",6),("Headset",2),("Avaya 9608",3)]:
+            ("Keyboard",19),("Mouse",4),("Desktop Speaker",3),("USB-A CD-ROM",3),("Headset",7),("Avaya 9608",3)]:
     st.append([n,q])
 st["D2"]="=SUM(B8,B9)"; st["G2"]="=$B$2+$B$3+$B$4"; st["H2"]="=$B$6+$B$7"
 st.append(["Non-stock Items", None])

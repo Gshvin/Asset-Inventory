@@ -1,185 +1,107 @@
 # Workstation Asset Tracker
 
-A containerized system of record for workstation inventory, stock, and standard-issue purchasing. It replaces
-**Workstation Inventory.xlsx**: you import the sheet once, then all changes happen in the app, with Entra ID
-SAML single sign-on and a full audit trail of who changed what.
+A containerized system of record for workstation inventory, stock, and standard-issue purchasing.
+It replaces **Workstation Inventory.xlsx**: import the sheet once, then all changes happen in the app,
+with Microsoft Entra ID SAML single sign-on and a full audit trail of who changed what.
 
 Stack: Python 3.12 · FastAPI · python3-saml · SQLite (single file in a Docker volume). No external CDNs.
 
-## Rollout
+## Repository layout
 
-Steps 1 and 3–6 are the same whichever way you deploy. For step 2, use **Docker Compose** (2a) or **Portainer** (2b).
-
-1. **Entra:** follow [docs/ENTRA_SAML_SETUP.md](docs/ENTRA_SAML_SETUP.md). This creates the enterprise app, the
-   Admin/Editor/Viewer app roles, and the assignments.
-2. **Deploy** the container behind your TLS reverse proxy, using [2a. Docker Compose](#2a-deploy-with-docker-compose)
-   or [2b. Portainer](#2b-deploy-with-portainer).
-3. **Initial import:** sign in as an Admin, go to **Import / Export**, and upload the sheet (Active, Stock, Frequent Buys).
-4. **Clean up:** use the **Data Quality** page to resolve duplicate hostnames and tags, missing fields, and similar issues.
-5. **Finalize cutover:** this takes a backup and locks spreadsheet imports, and the app becomes the system of record.
-   Unlocking later requires an admin and a reason, and both are audited.
-6. **Retire the sheet:** make the SharePoint file read-only or archive it. Point Service Desk to
-   `https://assets.gshvin.org/lookup?q=<hostname or tag>`.
-
-### 2a. Deploy with Docker Compose
-
-```bash
-cp .env.example .env          # fill in SECRET_KEY, SAML_*, FORWARDED_ALLOW_IPS, ADMIN_PASSWORD
-docker compose up -d --build
-docker compose logs -f        # look for "SAML SSO enabled"
+```
+Dockerfile                      image build (compiles lxml + xmlsec against the same libxml2)
+docker-compose.portainer.yml    Portainer Git-repository stack (reads stack.env)
+docker-compose.yml              plain Docker Compose on the CLI (reads .env)
+.env.example                    every setting, with placeholders
+requirements.txt
+app/
+  main.py        routes and pages
+  db.py          SQLite schema, automatic migrations, UTC→local time, backups
+  auth.py        roles, break-glass login, Entra user provisioning
+  saml.py        Entra ID SAML sign-in
+  quality.py     Data Quality checks and flag categories
+  importer.py    spreadsheet import
+  exporter.py    CSV / XLSX export
+  tickets.py     clickable ticket links
+  templates/     14 HTML pages
+  static/        style.css, app.js
+docs/ENTRA_SAML_SETUP.md        Entra enterprise app, app roles, assignments
+tests/                          sample workbook generator, fake Entra IdP, end-to-end test
 ```
 
-### 2b. Deploy with Portainer
+## Features
 
-The repo's `docker-compose.yml` uses `build: .` and `env_file: .env`, and the Portainer **Web editor** can't use
-either one. Build the image first, then deploy a stack that references it.
+| Area | What it does |
+|---|---|
+| Dashboard | Counts, deployments by month, top departments, flagged workstations, stock below threshold and getting low (with Buy links), recent changes |
+| Workstations | Search, filter (department, ownership, status, flagged, created since), sort, export CSV/XLSX. Highlighted rows for flagged records |
+| Workstation record | Required fields (all except Ticket, Replaces hostname, Notes); clickable ticket link; retire/reactivate; change history; flag panel |
+| Flags | Flag a workstation with a **category** (any Data Quality type or Needs physical verification, Wrong owner or location, Hardware issue, Pending disposal, Loaner / temporary, Other), reason, ticket, follow-up date. Applies to duplicate groups. Shows on Data Quality, the list and the dashboard |
+| Data Quality | Re-scans the database on every load; change counters since your last check; one-click duplicate resolution |
+| Stock | Issue / receive / recount with ticket and reason; reorder thresholds; **purchase link per item** (add, change, remove from the Buy column or the Edit row) |
+| Frequent Buys | Purchasing reference by category |
+| Audit log | Append-only (enforced by database triggers); filter by type, user, text, date; CSV export (admins) |
+| Time | Stored in UTC, shown in America/Indiana/Vincennes |
 
-#### Step 1: Build the image (choose one)
+## Roles (Entra app roles)
 
-**Option A: Build in Portainer (no registry needed)**
-1. Repack the project as a `.tar.gz`. Portainer's image upload doesn't accept `.zip`. Run this on any machine:
-   ```bash
-   unzip asset-tracker-v2.zip
-   tar -czf asset-tracker.tar.gz -C asset-tracker .
-   ```
-   The `Dockerfile` must be at the root of the archive. The `-C asset-tracker .` part handles that.
-2. In Portainer, select the target **environment**, then go to **Images → Build a new image**.
-3. Name the image `gsh/asset-tracker:2.0`, choose **Upload**, select `asset-tracker.tar.gz`, and keep the
-   Dockerfile path as `Dockerfile`.
-4. Click **Build the image**. The first build compiles `lxml` and `xmlsec` and takes a few minutes. A successful
-   build log includes `saml libs ok`.
-
-**Option B: Build and push to an internal registry**
-```bash
-docker build -t <registry>/gsh/asset-tracker:2.0 .
-docker push <registry>/gsh/asset-tracker:2.0
-```
-Add the registry under **Registries** in Portainer, then use `<registry>/gsh/asset-tracker:2.0` as the image name
-in the stack below.
-
-**Option C: Git repository stack**
-Push the project to an internal Git repo, such as Azure DevOps. Then go to **Stacks → Add stack → Repository**,
-point it at the repo, and set the compose path to `docker-compose.yml`. Portainer builds from the `Dockerfile`, and
-**Pull and redeploy** picks up later changes. In the stack editor, change `env_file: .env` to `env_file: stack.env`
-and enter the variables as described in Step 2.
-
-#### Step 2: Create the stack
-1. Go to **Stacks → Add stack**, name it `asset-tracker`, and choose **Web editor**.
-2. Paste this:
-   ```yaml
-   services:
-     asset-tracker:
-       image: gsh/asset-tracker:2.0     # or <registry>/gsh/asset-tracker:2.0
-       container_name: asset-tracker
-       restart: unless-stopped
-       env_file: stack.env              # Portainer writes the "Environment variables" section to this file
-       ports:
-         - "8080:8080"                  # use "127.0.0.1:8080:8080" if the reverse proxy is on this host
-       volumes:
-         - asset-data:/data
-       read_only: true
-       tmpfs:
-         - /tmp
-       security_opt:
-         - no-new-privileges:true
-       cap_drop:
-         - ALL
-
-   volumes:
-     asset-data:
-   ```
-3. Under **Environment variables**, click **Advanced mode** and paste the contents of `.env.example` with your
-   values filled in. At a minimum, set these:
-   `SECRET_KEY`, `COOKIE_SECURE=true`, `FORWARDED_ALLOW_IPS`, `AUTH_MODE=saml`, `SAML_SP_BASE_URL`,
-   `SAML_IDP_METADATA_URL`, `ADMIN_USERNAME`, `ADMIN_PASSWORD`.
-4. Click **Deploy the stack**.
-
-#### Step 3: Verify
-- In **Containers**, `asset-tracker` should change to **healthy** within about 30 seconds. The image has a
-  built-in healthcheck on `/healthz`.
-- Open the container's **Logs** and confirm you see `SAML SSO enabled. SP entity ID: …`. If SAML is misconfigured,
-  this log shows the error.
-- Browse to `https://assets.gshvin.org/saml/metadata`. You should see the SP metadata XML that Entra uses.
-
-#### Updating the app in Portainer
-1. Build the new image with a new tag, such as `gsh/asset-tracker:2.1`, using Option A or B above.
-2. Under **Stacks → asset-tracker → Editor**, change the `image:` tag and click **Update the stack**.
-   For Option C, use **Pull and redeploy** instead.
-3. Your data is kept in the `asset-data` volume. Don't select **Remove volumes** when updating or deleting the
-   stack, or the inventory and audit log will be deleted.
-4. Before upgrading, take a backup from **Import / Export → Take database backup now**.
-
-#### Portainer-specific notes
-- **Secrets visibility:** Stack environment variables, including `SECRET_KEY` and `ADMIN_PASSWORD`, are visible
-  to anyone with access to the stack in that Portainer environment. Restrict access to IS admins using Portainer
-  teams and roles, or rotate the break-glass password from the app's Users page after the first start.
-- **Real client IPs in the audit log:** Set `FORWARDED_ALLOW_IPS` to the reverse proxy's IP *as the container sees it*.
-  - Proxy on the Docker host: usually the bridge gateway, for example `172.17.0.1`. Check it under
-    **Networks → bridge → Gateway**.
-  - Proxy running as another container: put both containers on the same user-defined network and use the proxy
-    container's IP on that network, or the network's subnet.
-  - If this is wrong, every audit entry records the proxy's IP instead of the user's.
-- **Standalone Docker only:** Deploy to a standalone Docker environment, not Docker Swarm. The app uses SQLite and
-  must run as a **single container**. Don't scale it to multiple replicas.
-- **Read-only container:** The stack mounts the container filesystem read-only, and only `/data` and `/tmp` are
-  writable. If you edit the stack, keep the `asset-data` volume mounted at `/data`.
-- **Backups:** Include the `asset-data` volume's host path in your Veeam or host backups. To find the path, go to
-  **Volumes → asset-tracker_asset-data → Mount path**.
-
-## Audit trail
-* Every change is recorded: workstation create, update (with field-by-field before and after), retire,
-  reactivate, and delete (with a full copy of the record); stock issue, receive, and recount (with ticket number
-  and reason); Frequent Buys edits; imports; exports; user and role changes; cutover lock and unlock; backups;
-  and every sign-in, sign-out, failed or denied sign-in, and break-glass use.
-* Each event stores the **timestamp, Entra UPN, display name, client IP, user agent**, and details.
-* The log is **append-only**: database triggers block UPDATE and DELETE on the audit table, and the app has no
-  way to edit it.
-* **Audit Log** page: filter by type, user, text (hostname, tag, ticket, record #), and date range.
-  Admins can export the filtered view to CSV. Each workstation page shows its own change history.
-
-## Roles
 | Role | Can |
 |---|---|
-| Viewer | View, search, and export inventory and stock |
-| Editor | All Viewer rights, plus add, edit, and retire workstations, resolve duplicates, adjust stock, and edit Frequent Buys |
-| Admin | All Editor rights, plus import, cutover lock/unlock, permanent deletes, the Users page, audit export, and backups |
+| Viewer | View, search, export; click ticket and purchase links |
+| Editor | All Viewer rights, plus add/edit/retire workstations, flags, stock adjustments, purchase links, Frequent Buys |
+| Admin | All Editor rights, plus import, cutover lock/unlock, permanent deletes, Users page, audit export, backups |
 
-Roles come from Entra app-role assignments by default (`SAML_ROLE_SOURCE=entra`). Set `SAML_ROLE_SOURCE=app` to
-manage roles on the Users page instead.
+## Deploying with Portainer (Git repository stack)
 
-## Reverse proxy
-Terminate TLS at the proxy and forward to the container on port 8080 with `X-Forwarded-For` and
-`X-Forwarded-Proto`. Set `FORWARDED_ALLOW_IPS` to the proxy's IP as the container sees it; otherwise the audit log
-records the proxy's IP instead of the user's. NGINX example:
-```nginx
-location / {
-  proxy_pass http://127.0.0.1:8080;
-  proxy_set_header Host $host;
-  proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
-  proxy_set_header X-Forwarded-Proto https;
-  client_max_body_size 25m;
-}
+1. **Stacks → Add stack → Repository**
+   * Repository URL: this repo · Reference: `refs/heads/main`
+   * **Compose path:** `docker-compose.portainer.yml`
+   * Authentication: on, with a read-only token if the repo is private
+2. **Environment variables → Advanced mode:** paste `.env.example` with your values.
+3. **Deploy the stack.** The first build takes a few minutes. Check:
+   * Containers → `asset-tracker` shows **healthy**
+   * Logs show `SAML SSO enabled` and `Display time zone: America/Indiana/Vincennes`
+   * `curl http://127.0.0.1:8081/healthz` on the host returns `ok`
+
+### Updating
+1. Commit changes to `main`.
+2. Stacks → asset-tracker → **Pull and redeploy**. The compose file uses `pull_policy: build` with no
+   `image:` line, so Portainer rebuilds from the new code every time (Re-pull can be on or off).
+3. Press **Ctrl+F5** once in the browser. CSS/JS links are versioned (`?v=10`) so this is rarely needed.
+4. Data lives in the `asset-tracker_asset-data` volume. **Never select "Remove volumes".**
+
+Database changes are applied automatically at startup (new columns are added; existing data is untouched).
+
+### When uploading files to GitHub
+Upload the **contents** of the zip so paths match exactly, e.g. `app/templates/stock.html`, not
+`stock.html` at the repo root or `app/app/...`. After committing, verify on the host:
+```bash
+docker exec asset-tracker grep -c "purchase_url" /app/app/db.py            # > 0
+docker exec asset-tracker grep -c "Add link" /app/app/templates/stock.html # > 0
 ```
+
+## Settings worth knowing
+
+| Variable | Purpose |
+|---|---|
+| `FORWARDED_ALLOW_IPS` | Reverse proxy IP as the container sees it, so the audit log records the real client IP |
+| `TZ` | Display time zone (default `America/Indiana/Vincennes`) |
+| `TICKET_URL_TEMPLATE` | Optional. Makes plain ticket numbers clickable, e.g. `https://<swsd-url>/incidents/{ticket}` |
+| `ALLOW_LOCAL_BREAKGLASS` | Break-glass local admin at `/login/local` (every use is flagged in the audit log) |
 
 ## Service Desk / API
 * Deep link: `/lookup?q=GSH061000138`
-* Read-only JSON with `Authorization: Bearer $API_TOKEN`: `/api/lookup?hostname=…` or `?tag=…`, `/api/workstations?q=…`, `/api/stock`
+* Read-only JSON with `Authorization: Bearer $API_TOKEN`: `/api/lookup?hostname=…`, `/api/workstations?q=…`, `/api/stock` (includes purchase links)
 
 ## Backup & restore
-The database is backed up automatically before every import and at cutover. You can also take a manual backup
-from Import / Export. Backups are stored in `/data/backups` (the last `BACKUP_KEEP` are kept). Include the
-`asset-data` volume in your Veeam or host backups.
-
-To restore:
-* **Docker Compose:** stop the container, copy a backup over `/data/inventory.db`, and start it again.
-* **Portainer:** stop the `asset-tracker` container. Copy the backup file over `inventory.db` in the volume's
-  mount path on the host (**Volumes → asset-tracker_asset-data**), then start the container.
+Automatic backups before every import and at cutover, plus **Import / Export → Take database backup now**.
+Stored in `/data/backups` (last `BACKUP_KEEP`). Include the `asset-tracker_asset-data` volume in host backups.
+To restore: stop the container, copy a backup over `inventory.db` in the volume, start it again.
 
 ## Tests
 ```bash
 pip install -r requirements.txt
 python tests/make_sample.py tests/sample.xlsx   # synthetic workbook (no real data)
-python tests/smoke.py                           # end-to-end, local auth
-python tests/test_saml.py                       # SAML vs. a simulated Entra IdP: valid, tampered, replayed,
-                                                # wrong audience/issuer, expired, unsolicited, no-role, break-glass
+python tests/test_all.py                        # end-to-end: SSO security, import, cutover, every page,
+                                                # stock links, flags, Data Quality, roles, audit log
 ```
