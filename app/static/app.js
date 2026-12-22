@@ -133,6 +133,21 @@ document.addEventListener("DOMContentLoaded", () => {
     });
   }
 
+  // Stock: warn when a Recount is applied to an item that's marked Ordered (a recount never clears it)
+  document.querySelectorAll("form.adjust[data-ordered]").forEach((f) => {
+    const sel = f.querySelector("select[name=mode]");
+    const hint = f.querySelector(".recountwarn");
+    if (!sel) return;
+    const sync = () => { if (hint) hint.classList.toggle("hidden", sel.value !== "set"); };
+    sel.addEventListener("change", sync);
+    sync();
+    f.addEventListener("submit", (e) => {
+      if (sel.value === "set" && !confirm(`${f.dataset.device} is marked Ordered (${f.dataset.ordered}).\n\n` +
+          "A recount does NOT clear the Ordered mark. If the order has arrived, use \"+ Receive\" instead.\n\nApply the recount anyway?")) {
+        e.preventDefault();
+      }
+    });
+  });
   // Import / Export: date range quick presets
   const rf = document.querySelector(".rangeform");
   if (rf) {
@@ -184,4 +199,5 @@ document.addEventListener("DOMContentLoaded", () => {
     try { localStorage.setItem(KEY, JSON.stringify({ counts: now, checked: q.dataset.checked })); } catch (e) {}
   }
 });
+
 

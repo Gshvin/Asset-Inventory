@@ -32,3 +32,4 @@ HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --retries=3 \
 # Single worker: SQLite. uvicorn trusts X-Forwarded-For only from FORWARDED_ALLOW_IPS (your proxy's IP).
 CMD ["sh", "-c", "exec uvicorn app.main:app --host 0.0.0.0 --port ${PORT} --workers 1 --proxy-headers"]
 
+

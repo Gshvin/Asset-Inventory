@@ -1,0 +1,48 @@
+{# "Ordered" cell for a stock item. Used on the Dashboard and the Stock page.
+   s = stock item, o = its open order (or none), key = unique id prefix, nxt = where to return after saving #}
+{% macro ordered_cell(s, o, key, nxt, can_edit, csrf, today, warn_not_ordered=False) %}
+  {% set k = key ~ '-' ~ s.id %}
+  {% if o %}
+    {% set who = o.ordered_by_name or o.ordered_by %}
+    <div class="ordered" title="Ordered {{ o.ordered_date | mdy }} by {{ who }} · PO {{ o.po }}{% if o.qty %} · qty {{ o.qty }}{% endif %}{% if o.expected %} · expected {{ o.expected | mdy }}{% endif %}">
+      <span class="ordmark" aria-hidden="true">✔</span> <b>{{ o.ordered_date | mdy(true) }}</b> · {{ who }}
+      <div class="small muted">PO <span class="mono">{{ o.po }}</span>{% if o.qty %} · qty {{ o.qty }}{% endif %}{% if o.expected %} · ETA {{ o.expected | mdy(true) }}{% endif %}</div>
+      {% if o.received_note %}<div class="small ordpartial">Partial: {{ o.received_note }}</div>{% endif %}
+    </div>
+    {% if can_edit %}
+      <div class="ordactions small">
+        <button type="button" class="link small" data-toggle="ordedit-{{ k }}">Edit</button> ·
+        <button type="button" class="link small neg" data-toggle="ordclear-{{ k }}">Untick</button>
+      </div>
+      <form id="ordedit-{{ k }}" method="post" action="/stock/{{ s.id }}/order" class="ordform hidden">
+        <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="next" value="{{ nxt }}">
+        <label><span>PO<span class="reqmark">*</span></span><input name="po" value="{{ o.po }}" required maxlength="60" class="mono" aria-label="PO number"></label>
+        <label>Ordered <input type="date" name="ordered_date" value="{{ o.ordered_date }}" max="{{ today }}" required></label>
+        <label>Qty <input type="number" name="qty" min="1" value="{{ o.qty or '' }}" class="qtyin"></label>
+        <label>Expected <input type="date" name="expected" value="{{ o.expected or '' }}"></label>
+        <button class="btn small">Save</button>
+      </form>
+      <form id="ordclear-{{ k }}" method="post" action="/stock/{{ s.id }}/order/clear" class="ordform hidden"
+            data-confirm="Clear the Ordered mark for {{ s.device }}? (PO {{ o.po }}, ordered {{ o.ordered_date | mdy }} by {{ who }}). Only do this if the order was cancelled or entered by mistake. Received stock clears it automatically.">
+        <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="next" value="{{ nxt }}">
+        <label class="grow"><span>Reason<span class="reqmark">*</span></span><input name="reason" required placeholder="e.g., Cancelled, Wrong item" aria-label="Reason for clearing"></label>
+        <button class="btn danger small">Clear Ordered mark</button>
+      </form>
+    {% endif %}
+  {% else %}
+    {% if can_edit %}
+      <button type="button" class="ordbtn" data-toggle="ordnew-{{ k }}" title="Mark {{ s.device }} as ordered">☐ Mark ordered</button>
+    {% else %}<span class="muted">—</span>{% endif %}
+    {% if warn_not_ordered %}<span class="badge high notordered">Not ordered</span>{% endif %}
+    {% if can_edit %}
+      <form id="ordnew-{{ k }}" method="post" action="/stock/{{ s.id }}/order" class="ordform hidden">
+        <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="next" value="{{ nxt }}">
+        <label><span>PO<span class="reqmark">*</span></span><input name="po" required maxlength="60" class="mono" placeholder="PO number" aria-label="PO number"></label>
+        <label>Ordered <input type="date" name="ordered_date" value="{{ today }}" max="{{ today }}" required></label>
+        <label>Qty <input type="number" name="qty" min="1" class="qtyin" placeholder="opt."></label>
+        <label>Expected <input type="date" name="expected"></label>
+        <button class="btn small">✔ Mark ordered</button>
+      </form>
+    {% endif %}
+  {% endif %}
+{% endmacro %}

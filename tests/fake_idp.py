@@ -61,3 +61,4 @@ def response(key_pem, cert_pem, *, acs, audience, in_response_to=None, upn="jdoe
     resp = f"""<samlp:Response xmlns:samlp="urn:oasis:names:tc:SAML:2.0:protocol" ID="{rid}" Version="2.0" IssueInstant="{ts(now)}" Destination="{acs}"{irt}><Issuer xmlns="urn:oasis:names:tc:SAML:2.0:assertion">{issuer}</Issuer><samlp:Status><samlp:StatusCode Value="urn:oasis:names:tc:SAML:2.0:status:Success"/></samlp:Status>{signed}</samlp:Response>"""
     return base64.b64encode(resp.encode()).decode()
 
+

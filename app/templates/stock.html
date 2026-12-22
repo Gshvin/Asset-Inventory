@@ -1,6 +1,7 @@
 {% extends "base.html" %}
 {% set can_edit = user.role in ('editor','admin') %}
-{% set ncols = 8 if can_edit else 5 %}
+{% from "_ordered.html" import ordered_cell %}
+{% set ncols = 9 if can_edit else 6 %}
 {% block content %}
 <div class="pagehead"><h1>Stock</h1>
   <div class="chips" id="grouptotals">{% for g, n in totals.items() %}<span class="chip" data-total-group="{{ g }}"><b>{{ n }}</b> {{ g }}</span>{% endfor %}</div></div>
@@ -20,7 +21,7 @@
   {% endif %}
   <div class="tablewrap">
   <table class="data stock" {% if can_edit %}data-dnd data-csrf="{{ csrf }}"{% endif %}>
-    <thead><tr>{% if can_edit %}<th class="handlecol" aria-label="Drag handle"></th>{% endif %}<th>Device</th><th class="num">Available</th><th class="num">Reorder at &lt;</th><th>Status</th><th>Buy</th>{% if can_edit %}<th>Adjust</th><th></th>{% endif %}</tr></thead>
+    <thead><tr>{% if can_edit %}<th class="handlecol" aria-label="Drag handle"></th>{% endif %}<th>Device</th><th class="num">Available</th><th class="num">Reorder at &lt;</th><th>Status</th><th>Buy</th><th>Ordered</th>{% if can_edit %}<th>Adjust</th><th></th>{% endif %}</tr></thead>
     {% for sec in sections %}
     <tbody class="stocksection" id="section-{{ sec.id }}" data-group="{{ sec.name }}">
       <tr class="section">
@@ -71,14 +72,17 @@
           </form>
           {% endif %}
         </td>
+        {% set o = orders.get(s.id) %}
+        <td class="ordcell">{{ ordered_cell(s, o, 's', '/stock#item-' ~ s.id, can_edit, csrf, today, is_low) }}</td>
         {% if can_edit %}
-        <td><form method="post" action="/stock/{{ s.id }}/adjust" class="adjust">
+        <td><form method="post" action="/stock/{{ s.id }}/adjust" class="adjust"{% if o %} data-ordered="PO {{ o.po }}, ordered {{ o.ordered_date | mdy }}" data-device="{{ s.device }}"{% endif %}>
             <input type="hidden" name="csrf" value="{{ csrf }}">
             <input type="number" name="qty" value="1" min="0" aria-label="Quantity">
             <select name="mode" aria-label="Adjustment type"><option value="remove">− Issue</option><option value="add">+ Receive</option><option value="set">= Recount</option></select>
             <input name="ticket" placeholder="Ticket link or #" class="mono ticketin" aria-label="Ticket">
             <input name="reason" placeholder="Reason / note" aria-label="Reason">
-            <button class="btn small">Apply</button></form></td>
+            <button class="btn small">Apply</button>
+            {% if o %}<div class="recountwarn small hidden">⚠ Recount won't clear the Ordered mark. Use + Receive when the order arrives.</div>{% endif %}</form></td>
         <td><button type="button" class="link small" data-toggle="edit-{{ s.id }}">Edit</button></td>
         {% endif %}
       </tr>
@@ -142,4 +146,5 @@
 </section>
 </div>
 {% endblock %}
+
 

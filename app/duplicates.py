@@ -50,3 +50,4 @@ def check(conn, hostname="", tag="", replaces="") -> dict:
             "SELECT COUNT(*) FROM workstations WHERE status='Active' AND hostname=?", (r,)).fetchone()[0]
     return {"hostname": h, "tag": t, "matches": matches, "suggest_replaces": suggest,
             "replaces": r, "replaces_active": replaces_active}
+

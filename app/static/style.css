@@ -184,9 +184,10 @@ tr.target td { outline: 2px solid var(--blue-2); outline-offset: -2px; }
 
 /* Dashboard stock tables: identical column widths so the two tables line up */
 table.stocktbl { table-layout: fixed; }
-table.stocktbl th:nth-child(1) { width: 40%; }
-table.stocktbl th:nth-child(2), table.stocktbl th:nth-child(3) { width: 17%; }
-table.stocktbl th:nth-child(4) { width: 26%; }
+table.stocktbl th:nth-child(1) { width: 28%; }
+table.stocktbl th:nth-child(2), table.stocktbl th:nth-child(3) { width: 11%; }
+table.stocktbl th:nth-child(4) { width: 20%; }
+table.stocktbl th:nth-child(5) { width: 30%; }
 
 /* Stock movements: count selector + scrolling list */
 .cardhead { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; margin-bottom: 8px; }
@@ -232,3 +233,21 @@ tr.itemrow.moved td { animation: movedflash 1.5s ease-out; }
 @keyframes movedflash { from { background: #d7f0dc; } to { } }
 #dndstatus { margin-top: 0; }
 
+
+/* Stock "Ordered" column */
+td.ordcell { min-width: 150px; }
+.ordered { line-height: 1.35; }
+.ordmark { color: var(--green); font-weight: 700; }
+.ordpartial { color: var(--amber); font-weight: 600; }
+.ordactions { margin-top: 2px; }
+.ordbtn { background: #fff; border: 1px solid #cfd6e1; border-radius: 6px; padding: 2px 8px; font: inherit; font-size: 12px;
+  font-weight: 600; color: var(--blue); cursor: pointer; white-space: nowrap; }
+.ordbtn:hover { background: var(--blue-soft); }
+.badge.notordered { margin-left: 4px; }
+.ordform { display: flex; flex-wrap: wrap; gap: 6px; align-items: flex-end; margin-top: 6px; padding: 8px; background: #fafbfd;
+  border: 1px solid var(--line); border-radius: 8px; }
+.ordform label { display: flex; flex-direction: column; gap: 2px; font-size: 11px; color: var(--muted); font-weight: 600; }
+.ordform input { padding: 4px 6px; font-size: 12px; }
+.ordform input[name=po] { width: 120px; } .ordform .qtyin { width: 64px; }
+.ordform label.grow { flex: 1; min-width: 160px; } .ordform label.grow input { width: 100%; }
+.recountwarn { color: var(--amber); font-weight: 600; width: 100%; margin-top: 2px; }

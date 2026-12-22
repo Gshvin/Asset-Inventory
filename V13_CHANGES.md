@@ -24,3 +24,4 @@ This is the **complete v13 project** (all files). Compared with v12, only the fi
 ## Verify after redeploy
 docker exec asset-tracker grep -c "check-duplicates" /app/app/main.py   # > 0
 docker exec asset-tracker ls /app/app/static/dupcheck.js
+

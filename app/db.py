@@ -94,6 +94,24 @@ CREATE TABLE IF NOT EXISTS ws_flags (
 );
 CREATE INDEX IF NOT EXISTS ix_flags_ws ON ws_flags(ws_id);
 CREATE UNIQUE INDEX IF NOT EXISTS ux_flags_active ON ws_flags(ws_id) WHERE active = 1;
+-- "Ordered" marks on stock items (one open order per item; history kept)
+CREATE TABLE IF NOT EXISTS stock_orders (
+    id INTEGER PRIMARY KEY,
+    item_id INTEGER NOT NULL REFERENCES stock_items(id) ON DELETE CASCADE,
+    ordered_date TEXT NOT NULL,
+    po TEXT NOT NULL,
+    qty INTEGER,
+    expected TEXT,
+    ordered_by TEXT, ordered_by_name TEXT,
+    created_at TEXT, updated_at TEXT, updated_by TEXT,
+    received_note TEXT,
+    active INTEGER NOT NULL DEFAULT 1,
+    cleared_at TEXT, cleared_by TEXT, cleared_by_name TEXT,
+    clear_kind TEXT,          -- 'received' (automatic) or 'manual' (unticked)
+    clear_reason TEXT
+);
+CREATE INDEX IF NOT EXISTS ix_orders_item ON stock_orders(item_id);
+CREATE UNIQUE INDEX IF NOT EXISTS ux_orders_active ON stock_orders(item_id) WHERE active = 1;
 """
 
 MIGRATIONS = [
@@ -292,4 +310,5 @@ def backup(label="manual") -> str:
         except OSError:
             pass
     return path
+
 

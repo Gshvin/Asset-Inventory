@@ -233,3 +233,4 @@ def finish_login(post_data: dict) -> tuple[dict, list[str], str]:
     role_values = list(attrs.get(CLAIM_ROLE, [])) + list(attrs.get(CLAIM_GROUPS, []))
     return ident, role_values, next_path
 
+

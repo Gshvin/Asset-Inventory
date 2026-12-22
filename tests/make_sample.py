@@ -42,3 +42,4 @@ fb.append(["Bad","Evil link","x"]); fb["B5"].hyperlink = "javascript:alert(1)"
 wb.save(sys.argv[1] if len(sys.argv)>1 else "sample.xlsx")
 print("sample ok")
 
+

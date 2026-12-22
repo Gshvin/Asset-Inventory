@@ -18,3 +18,4 @@
 .replacesnote.info { color: var(--blue, #2f5597); }
 .confirmreplace { background: var(--amber-soft, #fff4e0); border: 1px solid #f3d19c; border-radius: 8px; padding: 8px 12px; }
 .confirmreplace input { flex: none; }
+

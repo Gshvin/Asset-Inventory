@@ -121,3 +121,4 @@ def upsert_saml_user(ident: dict, role: str | None, role_source: str, default_ro
             db.audit(conn, ident["upn"], "user", uid, "sso_provisioned", {"role": new_role, "oid": ident.get("oid")})
         return dict(conn.execute("SELECT * FROM users WHERE id=?", (uid,)).fetchone()), "ok"
 
+

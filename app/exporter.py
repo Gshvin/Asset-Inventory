@@ -123,3 +123,4 @@ def full_workbook(ws_rows, stock_rows, buy_rows) -> bytes:
     wb.save(out)
     return out.getvalue()
 
+

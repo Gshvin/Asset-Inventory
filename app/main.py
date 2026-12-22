@@ -38,6 +38,7 @@ REQUIRED_FIELDS = {
 # Stock page: how many recent movements to show
 MOVE_LIMITS = (50, 100, 200)
 SECTION_NAME_MAX = 40
+PO_MAX = 60
 
 
 def _localize(obj):
@@ -112,6 +113,17 @@ def _host(url):
 
 
 templates.env.filters["host"] = _host
+
+
+def _mdy(v, short=False):
+    try:
+        d = dt.date.fromisoformat(str(v)[:10])
+    except (TypeError, ValueError):
+        return v or ""
+    return d.strftime("%m/%d" if short else "%m/%d/%Y")
+
+
+templates.env.filters["mdy"] = _mdy
 
 
 @app.middleware("http")
@@ -319,6 +331,41 @@ def _same_host_active(conn, ws_id):
         "SELECT id FROM workstations WHERE status='Active' AND hostname=? AND id!=?", (row["hostname"], ws_id))]
 
 
+# ------------------------------------------------------------------ stock "Ordered" marks
+def active_orders(conn) -> dict:
+    """{item_id: open order dict} for every stock item currently marked Ordered."""
+    return {r["item_id"]: dict(r) for r in conn.execute("SELECT * FROM stock_orders WHERE active=1")}
+
+
+def _opt_date(value, label):
+    v = (value or "").strip()
+    if not v:
+        return None
+    try:
+        dt.date.fromisoformat(v)
+    except ValueError:
+        raise HTTPException(400, f"Invalid {label}: {v}. Use the date picker.")
+    return v
+
+
+def clean_order_form(form) -> dict:
+    po = " ".join((form.get("po") or "").split())
+    if not po:
+        raise HTTPException(400, "A PO number is required to mark an item as ordered.")
+    if len(po) > PO_MAX:
+        raise HTTPException(400, f"PO number can be at most {PO_MAX} characters.")
+    qty = (form.get("qty") or "").strip()
+    if qty:
+        try:
+            qty = int(qty)
+        except ValueError:
+            raise HTTPException(400, "Quantity ordered must be a whole number.")
+        if qty <= 0:
+            raise HTTPException(400, "Quantity ordered must be greater than zero.")
+    return {"ordered_date": _opt_date(form.get("ordered_date"), "ordered date") or db.today_iso(),
+            "po": po, "qty": qty or None, "expected": _opt_date(form.get("expected"), "expected arrival date")}
+
+
 def category_groups():
     return {"Data Quality issue types": quality.AUTO_CHECKS,
             "Other categories": [k for k in quality.CHECKS if k in quality.MANUAL_ONLY]}
@@ -492,6 +539,7 @@ def dashboard(request: Request):
         all_created = [r["created_date"] for r in conn.execute("SELECT created_date FROM workstations WHERE created_date IS NOT NULL")]
         stock = [dict(r) for r in conn.execute("SELECT * FROM stock_items ORDER BY sort_order, device")]
         group_totals = group_totals_ordered(conn, stock)
+        orders = active_orders(conn)
         activity = [dict(r) for r in conn.execute(
             "SELECT * FROM audit_log WHERE entity IN ('workstation','stock','import','frequent_buy') ORDER BY id DESC LIMIT 12")]
         last_import = conn.execute("SELECT * FROM import_runs ORDER BY id DESC LIMIT 1").fetchone()
@@ -535,12 +583,13 @@ def dashboard(request: Request):
         "last7": sum(1 for r in rows if (r["created_date"] or "") >= d7),
         "issues_high": sev.get("high", 0), "issues_total": len(issues), "low_stock": len(low), "since30": d30,
         "flagged": len(flagged), "flagged_overdue": sum(1 for f in flagged if f["overdue"]),
+        "low_not_ordered": sum(1 for s in low if s["id"] not in orders),
     }
     return render(request, "dashboard.html", user, kpi=kpi, month_series=month_series, mmax=mmax,
                   top_depts=top_depts, dmax=dmax, low=low, getting_low=getting_low,
                   group_totals=group_totals, activity=activity,
                   last_import=dict(last_import) if last_import else None, locked=imports_locked(),
-                  flagged=flagged[:15])
+                  flagged=flagged[:15], orders=orders)
 
 
 # ------------------------------------------------------------------ workstations
@@ -942,6 +991,7 @@ def stock_page(request: Request, moves: int = 50):
         logs = stock_moves_query(conn, limit=moves)
         total_moves = conn.execute("SELECT COUNT(*) FROM stock_log").fetchone()[0]
         totals = group_totals_ordered(conn, items)
+        orders = active_orders(conn)
     by_group = defaultdict(list)
     for s in items:
         by_group[s["item_group"].lower()].append(s)
@@ -954,7 +1004,7 @@ def stock_page(request: Request, moves: int = 50):
                       and not s.get("purchase_url"))
     return render(request, "stock.html", user, sections=sections, groups=[g["name"] for g in groups],
                   logs=logs, totals=totals, low_no_link=low_no_link, moves=moves, move_limits=MOVE_LIMITS,
-                  total_moves=total_moves)
+                  total_moves=total_moves, orders=orders)
 
 
 @app.post("/stock/{item_id}/adjust")
@@ -990,7 +1040,36 @@ async def stock_adjust(request: Request, item_id: int):
                      (item_id, db.now_iso(), user["username"], delta, new_qty, reason, ticket))
         db.audit(conn, user["username"], "stock", item_id, "adjust",
                  {"device": item["device"], "from": item["available"], "to": new_qty, "reason": reason, "ticket": ticket})
+        order = conn.execute("SELECT * FROM stock_orders WHERE item_id=? AND active=1", (item_id,)).fetchone()
+        order_msg = None
+        if order and mode not in ("set", "remove") and delta > 0:
+            # "Received": clears the Ordered mark once stock is back at/above the reorder threshold.
+            if item["category"] != "Stock" or new_qty >= item["threshold"]:
+                note = f"Received +{delta} (now {new_qty})"
+                conn.execute("UPDATE stock_orders SET active=0, cleared_at=?, cleared_by=?, cleared_by_name=?, "
+                             "clear_kind='received', clear_reason=? WHERE id=?",
+                             (db.now_iso(), user["username"], user["name"], note, order["id"]))
+                db.audit(conn, user["username"], "stock", item_id, "order_received",
+                         {"device": item["device"], "po": order["po"], "ordered_date": order["ordered_date"],
+                          "received": delta, "new_qty": new_qty, "ticket": ticket})
+                order_msg = (f"Order received: the Ordered mark (PO {order['po']}) was cleared because "
+                             f"{item['device']} is back at or above its reorder level.", "ok")
+            else:
+                part = f"+{delta} received {dt.date.fromisoformat(db.today_iso()).strftime('%m/%d')}"
+                notes = "; ".join(filter(None, [order["received_note"], part]))
+                conn.execute("UPDATE stock_orders SET received_note=?, updated_at=?, updated_by=? WHERE id=?",
+                             (notes, db.now_iso(), user["username"], order["id"]))
+                db.audit(conn, user["username"], "stock", item_id, "order_partial",
+                         {"device": item["device"], "po": order["po"], "received": delta, "new_qty": new_qty,
+                          "threshold": item["threshold"]})
+                order_msg = (f"Partial delivery noted on PO {order['po']}. {item['device']} is still below its reorder "
+                             f"level ({new_qty} < {item['threshold']}), so it stays marked Ordered.", "warn")
+        elif order and mode == "set":
+            order_msg = (f"Recount saved. {item['device']} is still marked Ordered (PO {order['po']}) — a recount "
+                         "doesn't clear it. If the order arrived, use + Receive; if it was cancelled, untick Ordered.", "warn")
     flash(request, f"{item['device']}: {item['available']} → {new_qty}.")
+    if order_msg:
+        flash(request, *order_msg)
     return redirect(f"/stock#item-{item_id}")
 
 
@@ -1140,6 +1219,62 @@ async def stock_link(request: Request, item_id: int):
                  {"device": item["device"], "purchase_url": [item["purchase_url"], url]})
     flash(request, f"{item['device']}: purchase link {'removed' if url is None else 'saved'}.")
     return redirect(f"/stock#item-{item_id}")
+
+
+@app.post("/stock/{item_id}/order")
+async def stock_order(request: Request, item_id: int):
+    """Mark an item as Ordered (or edit the open order): ordered date, PO (required), qty, expected arrival."""
+    user = require(request, "editor")
+    form = await form_checked(request)
+    vals = clean_order_form(form)
+    nxt = safe_next(form.get("next") or f"/stock#item-{item_id}")
+    now = db.now_iso()
+    with db.get_db() as conn:
+        item = conn.execute("SELECT * FROM stock_items WHERE id=?", (item_id,)).fetchone()
+        if not item:
+            raise HTTPException(404, "Item not found.")
+        cur = conn.execute("SELECT * FROM stock_orders WHERE item_id=? AND active=1", (item_id,)).fetchone()
+        if cur:
+            changes = {k: [cur[k], v] for k, v in vals.items() if (cur[k] or None) != (v or None)}
+            if not changes:
+                flash(request, "No changes to the order.")
+                return redirect(nxt)
+            conn.execute("UPDATE stock_orders SET ordered_date=?, po=?, qty=?, expected=?, updated_at=?, updated_by=? WHERE id=?",
+                         (vals["ordered_date"], vals["po"], vals["qty"], vals["expected"], now, user["username"], cur["id"]))
+            db.audit(conn, user["username"], "stock", item_id, "order_updated", {"device": item["device"], **changes})
+            flash(request, f"{item['device']}: order updated (PO {vals['po']}).")
+        else:
+            conn.execute("INSERT INTO stock_orders(item_id, ordered_date, po, qty, expected, ordered_by, ordered_by_name, "
+                         "created_at, active) VALUES(?,?,?,?,?,?,?,?,1)",
+                         (item_id, vals["ordered_date"], vals["po"], vals["qty"], vals["expected"],
+                          user["username"], user["name"], now))
+            db.audit(conn, user["username"], "stock", item_id, "order_marked", {"device": item["device"], **vals})
+            flash(request, f"{item['device']} marked as ordered (PO {vals['po']}).")
+    return redirect(nxt)
+
+
+@app.post("/stock/{item_id}/order/clear")
+async def stock_order_clear(request: Request, item_id: int):
+    """Manual untick (cancelled order / entered by mistake). Requires a reason; audited."""
+    user = require(request, "editor")
+    form = await form_checked(request)
+    reason = " ".join((form.get("reason") or "").split())
+    if not reason:
+        raise HTTPException(400, "Enter a reason to clear the Ordered mark (e.g., Cancelled, Wrong item).")
+    nxt = safe_next(form.get("next") or f"/stock#item-{item_id}")
+    with db.get_db() as conn:
+        item = conn.execute("SELECT * FROM stock_items WHERE id=?", (item_id,)).fetchone()
+        cur = conn.execute("SELECT * FROM stock_orders WHERE item_id=? AND active=1", (item_id,)).fetchone()
+        if not item or not cur:
+            flash(request, "That item is not marked as ordered.", "warn")
+            return redirect(nxt)
+        conn.execute("UPDATE stock_orders SET active=0, cleared_at=?, cleared_by=?, cleared_by_name=?, "
+                     "clear_kind='manual', clear_reason=? WHERE id=?",
+                     (db.now_iso(), user["username"], user["name"], reason, cur["id"]))
+        db.audit(conn, user["username"], "stock", item_id, "order_cleared",
+                 {"device": item["device"], "po": cur["po"], "ordered_date": cur["ordered_date"], "reason": reason})
+    flash(request, f"{item['device']}: Ordered mark cleared ({reason}).", "warn")
+    return redirect(nxt)
 
 
 @app.post("/stock/{item_id}/delete")
@@ -1546,8 +1681,11 @@ def api_stock(request: Request):
     with db.get_db() as conn:
         rows = [dict(r) for r in conn.execute(
             "SELECT id, device, available, item_group, category, threshold, purchase_url FROM stock_items ORDER BY sort_order")]
+        orders = active_orders(conn)
     for r in rows:
         r["low"] = r["category"] == "Stock" and r["available"] < r["threshold"]
+        o = orders.get(r["id"])
+        r["ordered"] = {k: o[k] for k in ("ordered_date", "po", "qty", "expected", "ordered_by_name", "received_note")} if o else None
     return {"items": rows}
 
 
@@ -1562,3 +1700,4 @@ def lookup_redirect(request: Request, q: str = ""):
     if len(rows) == 1:
         return redirect(f"/workstations/{rows[0]['id']}")
     return redirect("/workstations?" + urllib.parse.urlencode({"status": "all", "q": q}))
+

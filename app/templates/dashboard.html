@@ -1,9 +1,11 @@
 {% extends "base.html" %}
+{% from "_ordered.html" import ordered_cell %}
 {% macro stocktable(items, rowclass, label) %}
-  <table class="tight stocktbl"><thead><tr><th>Device</th><th class="num">Available</th><th class="num">Threshold</th><th>Buy</th></tr></thead>
+  <table class="tight stocktbl"><thead><tr><th>Device</th><th class="num">Available</th><th class="num">Threshold</th><th>Buy</th><th>Ordered</th></tr></thead>
     <tbody>{% for s in items %}<tr class="{{ rowclass }}"><td>{{ s.device }}</td><td class="num">{{ s.available }}</td><td class="num">{{ s.threshold }}</td>
       <td class="nowrap">{% if s.purchase_url %}<a class="buylink {{ 'urgent' if rowclass == 'low' }}" href="{{ s.purchase_url }}" target="_blank" rel="noopener noreferrer" title="{{ s.purchase_url }}">🛒 {{ label }} ↗</a>
-        {% elif user.role in ('editor','admin') %}<a class="small addlink" href="/stock#item-{{ s.id }}">+ Add link</a>{% else %}<span class="muted">—</span>{% endif %}</td></tr>{% endfor %}</tbody></table>
+        {% elif user.role in ('editor','admin') %}<a class="small addlink" href="/stock#item-{{ s.id }}">+ Add link</a>{% else %}<span class="muted">—</span>{% endif %}</td>
+      <td class="ordcell">{{ ordered_cell(s, orders.get(s.id), 'd', '/#stockcard', user.role in ('editor','admin'), csrf, today, rowclass == 'low') }}</td></tr>{% endfor %}</tbody></table>
 {% endmacro %}
 {% block content %}
 <div class="pagehead">
@@ -22,7 +24,7 @@
   <a class="kpi" href="/workstations?since={{ kpi.since30 }}"><b>{{ kpi.last30 }}</b><span>Deployed last 30 days <em>({{ kpi.last7 }} this week)</em></span></a>
   <a class="kpi {{ 'warn' if kpi.issues_high }}" href="/quality"><b>{{ kpi.issues_high }}</b><span>High-severity data issues <em>({{ kpi.issues_total }} total)</em></span></a>
   <a class="kpi flagkpi {{ 'warn' if kpi.flagged_overdue }}" href="/workstations?status=all&flagged={{ 'overdue' if kpi.flagged_overdue else '1' }}"><b>⚑ {{ kpi.flagged }}</b><span>Flagged workstations{% if kpi.flagged_overdue %} <em class="neg">({{ kpi.flagged_overdue }} overdue)</em>{% endif %}</span></a>
-  <a class="kpi {{ 'warn' if kpi.low_stock }}" href="/stock"><b>{{ kpi.low_stock }}</b><span>Stock items below threshold</span></a>
+  <a class="kpi {{ 'warn' if kpi.low_stock }}" href="/stock"><b>{{ kpi.low_stock }}</b><span>Stock items below threshold{% if kpi.low_not_ordered %} <em class="neg">({{ kpi.low_not_ordered }} not ordered)</em>{% endif %}</span></a>
   <a class="kpi" href="/workstations?status=Retired"><b>{{ kpi.retired }}</b><span>Retired / disposed</span></a>
 </section>
 
@@ -67,7 +69,7 @@
       {% endfor %}
     </div>
   </section>
-  <section class="card">
+  <section class="card" id="stockcard">
     <h2>Stock on hand</h2>
     <div class="chips">{% for g, n in group_totals.items() %}<span class="chip"><b>{{ n }}</b> {{ g }}</span>{% endfor %}</div>
     {% if low %}
@@ -92,4 +94,5 @@
   </section>
 </div>
 {% endblock %}
+
 
