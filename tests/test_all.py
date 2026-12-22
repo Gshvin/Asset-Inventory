@@ -285,3 +285,4 @@ with TestClient(app, base_url=BASE) as b:
 
 shutil.rmtree(DATA, ignore_errors=True)
 print(f"\nALL {n} CHECKS PASSED")
+

@@ -16,27 +16,25 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from starlette.middleware.sessions import SessionMiddleware
 
-from . import auth, db, exporter, importer, quality, saml, tickets
+from . import auth, db, duplicates, exporter, importer, quality, saml, tickets
 
 logging.basicConfig(level=logging.INFO)
 log = logging.getLogger("asset-tracker")
+
 BASE = os.path.dirname(__file__)
 APP_TITLE = os.environ.get("APP_TITLE", "Workstation Asset Tracker")
 ORG_NAME = os.environ.get("ORG_NAME", "Good Samaritan — Infrastructure Services")
 API_TOKEN = os.environ.get("API_TOKEN", "")
 MAX_UPLOAD_MB = int(os.environ.get("MAX_UPLOAD_MB", "20"))
 SSO = saml.enabled()
-
 # Stored UTC timestamps that are shown to users in local time
 TS_KEYS = {"ts", "last_login", "created_at", "updated_at", "flagged_at", "cleared_at"}
-
 # Workstation form: everything is required except Ticket Number, Replaces hostname and Notes
 REQUIRED_FIELDS = {
     "hostname": "Hostname", "tag_number": "Tag Number", "ownership": "Ownership",
     "owner": "Owner (name or username)", "department": "Department", "location": "Location",
     "created_date": "Created Date", "modified_date": "Last Modified Date",
 }
-
 # Stock page: how many recent movements to show
 MOVE_LIMITS = (50, 100, 200)
 SECTION_NAME_MAX = 40
@@ -406,7 +404,6 @@ async def saml_acs(request: Request):
     except Exception as e:
         log.exception("SAML processing error")
         raise HTTPException(500, f"Sign-in failed: {type(e).__name__}")
-
     role = saml.map_role(role_values)
     u, reason = auth.upsert_saml_user(ident, role, saml.role_source(), saml.default_role())
     if not u:
@@ -616,16 +613,30 @@ def workstations(request: Request):
                   base_q=base_q, flags=flags)
 
 
+def _new_ws_form(request: Request, user, conn, ws: dict, replaces: str = "", form_error: str | None = None):
+    """Render the Add workstation form (blank, or re-shown with the user's input after a rejected save)."""
+    return render(request, "workstation_form.html", user, ws=ws, depts=department_options(conn), history=[],
+                  related=[], flag=None, flag_history=[], ws_issues=[], issue_kinds=[], group_ids=[],
+                  categories=category_groups(), checks=quality.CHECKS, flag_cat=None,
+                  replaces=replaces, form_error=form_error)
+
+
 @app.get("/workstations/new")
 def ws_new(request: Request):
     user = require(request, "editor")
-    with db.get_db() as conn:
-        depts = department_options(conn)
     blank = {f: None for f in db.WS_FIELDS}
     blank.update(created_date=db.today_iso(), modified_date=db.today_iso(), id=None, status="Active")
-    return render(request, "workstation_form.html", user, ws=blank, depts=depts, history=[], related=[],
-                  flag=None, flag_history=[], ws_issues=[], issue_kinds=[], group_ids=[],
-                  categories=category_groups(), checks=quality.CHECKS, flag_cat=None)
+    with db.get_db() as conn:
+        return _new_ws_form(request, user, conn, blank)
+
+
+@app.get("/workstations/check-duplicates")
+def ws_check_duplicates(request: Request, hostname: str = "", tag: str = "", replaces: str = ""):
+    """Live duplicate check for the Add workstation form (editors and admins; read-only users get 403)."""
+    require(request, "editor")
+    with db.get_db() as conn:
+        result = duplicates.check(conn, hostname, tag, replaces)
+    return JSONResponse(result)
 
 
 @app.post("/workstations/new")
@@ -633,13 +644,27 @@ async def ws_create(request: Request):
     user = require(request, "editor")
     form = await form_checked(request)
     rec = clean_form_ws(form, is_new=True)
-    replaces = (form.get("replaces_hostname") or "").replace(" ", "").upper()
+    replaces = duplicates.norm_host(form.get("replaces_hostname"))
     with db.get_db() as conn:
+        if replaces and not form.get("confirm_replace"):
+            # Retiring a record is a real change: the replacement must be confirmed (tick box on the form).
+            resp = _new_ws_form(request, user, conn, dict(rec, id=None, status="Active"), replaces,
+                                f"Tick the box to confirm this workstation replaces {replaces}, or clear "
+                                "Replaces hostname if it isn't a replacement. Nothing was saved.")
+            resp.status_code = 400
+            return resp
+        dup = duplicates.check(conn, rec["hostname"], rec["tag_number"], replaces)
         cols = db.WS_FIELDS + ["status", "updated_at", "updated_by"]
         cur = conn.execute(f"INSERT INTO workstations({','.join(cols)}) VALUES({','.join('?' * len(cols))})",
                            [rec[f] for f in db.WS_FIELDS] + ["Active", db.now_iso(), user["username"]])
         new_id = cur.lastrowid
         db.audit(conn, user["username"], "workstation", new_id, "create", rec)
+        active_dups = [m for m in dup["matches"] if m["status"] == "Active"]
+        if active_dups:
+            db.audit(conn, user["username"], "workstation", new_id, "saved_with_duplicates",
+                     {"hostname": rec["hostname"], "tag_number": rec["tag_number"], "replaces": replaces or None,
+                      "matches": [{"id": m["id"], "hostname": m["hostname"], "tag_number": m["tag_number"],
+                                   "match": m["match"]} for m in active_dups]})
         if replaces:
             old = conn.execute("SELECT id FROM workstations WHERE status='Active' AND hostname=? AND id!=?",
                                (replaces, new_id)).fetchall()
@@ -650,6 +675,8 @@ async def ws_create(request: Request):
                 db.audit(conn, user["username"], "workstation", o["id"], "retire", {"reason": reason, "replaced_by_id": new_id})
             if old:
                 flash(request, f"Retired {len(old)} older record(s) for {replaces}.")
+            else:
+                flash(request, f"No active workstation named {replaces} was found, so nothing was retired.", "warn")
     flash(request, f"Added {rec['hostname']}.")
     return redirect(f"/workstations/{new_id}")
 

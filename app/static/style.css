@@ -231,3 +231,4 @@ tr.emptyrow td { padding: 14px; border: 2px dashed #cfd6e1 !important; backgroun
 tr.itemrow.moved td { animation: movedflash 1.5s ease-out; }
 @keyframes movedflash { from { background: #d7f0dc; } to { } }
 #dndstatus { margin-top: 0; }
+

@@ -55,3 +55,4 @@ def valid(v) -> bool:
         return True
     v = str(v).strip()
     return v.isdigit() or v.upper() == "N/A" or is_url(v)
+

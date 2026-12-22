@@ -37,3 +37,4 @@ The app's **Audit Log (type: auth)** records every rejected or denied sign-in wi
 ## Notes
 * Roles refresh at every sign-in. Unchecking **Active** on the Users page blocks someone immediately.
 * After rotating the Entra SAML signing certificate, restart the container (it also re-reads metadata every 12 hours).
+

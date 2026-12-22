@@ -122,3 +122,4 @@ def issue_map(issues):
     for i in issues:
         m[i["id"]].append(i)
     return m
+

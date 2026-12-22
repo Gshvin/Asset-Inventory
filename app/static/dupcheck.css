@@ -1,0 +1,20 @@
+/* Add workstation: live duplicate check */
+.dupcheck { border: 1px solid var(--flag-line, #f3c969); border-left: 5px solid var(--flag, #d97706);
+  background: var(--flag-soft, #fff6dd); border-radius: 8px; padding: 10px 14px; margin: -2px 0 14px; color: var(--ink, #1f2937); }
+.dupcheck.onlyretired { border-color: #d6dbe3; border-left-color: #9aa4b2; background: #f7f8fa; }
+.duptitle { font-weight: 700; color: #92400e; margin-bottom: 6px; }
+.dupcheck.onlyretired .duptitle { color: var(--muted, #6b7280); }
+.duplist { list-style: none; margin: 0; padding: 0; }
+.dupitem { padding: 6px 0; border-top: 1px dashed #ecd9a8; }
+.dupitem:first-child { border-top: 0; }
+.dupitem.retired { color: var(--muted, #6b7280); }
+.dupitem a { font-weight: 600; }
+.dupactions { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; margin-top: 4px; }
+.duptag { color: var(--red, #c62828); font-weight: 600; }
+.dupnote { margin: 8px 0 0; font-weight: 600; color: #92400e; }
+.dupwarn { margin: 8px 0 0; color: var(--red, #c62828); font-weight: 600; }
+.replacesnote { display: block; min-height: 1em; font-weight: 400; }
+.replacesnote.warn { color: var(--amber, #b26a00); font-weight: 600; }
+.replacesnote.info { color: var(--blue, #2f5597); }
+.confirmreplace { background: var(--amber-soft, #fff4e0); border: 1px solid #f3d19c; border-radius: 8px; padding: 8px 12px; }
+.confirmreplace input { flex: none; }

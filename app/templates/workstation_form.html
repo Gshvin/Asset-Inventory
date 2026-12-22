@@ -1,6 +1,9 @@
 {% extends "base.html" %}
 {% set can_edit = user.role in ('editor','admin') %}
+{% set dupcheck = can_edit and not ws.id %}
 {% block content %}
+{% if dupcheck %}<link rel="stylesheet" href="/static/dupcheck.css?v=13">
+<script src="/static/dupcheck.js?v=13" defer></script>{% endif %}
 <div class="pagehead">
   <h1>{% if ws.id %}<span class="mono">{{ ws.hostname or '(no hostname)' }}</span>
       {% if flag %}<span class="badge flagbadge {{ 'overdue' if flag.overdue }}">⚑ Flagged</span>{% endif %}
@@ -8,7 +11,6 @@
       {% else %}Add workstation{% endif %}</h1>
   <a class="btn ghost" href="/workstations">← Back to list</a>
 </div>
-
 {% if flag %}
 <div class="flagbanner {{ 'overdue' if flag.overdue }}" id="flag">
   <div class="flagicon" aria-hidden="true">⚑</div>
@@ -27,18 +29,20 @@
   </div>
 </div>
 {% endif %}
-
 {% if ws.status == 'Retired' and ws.retired_reason %}<div class="flash warn">Retired: {{ ws.retired_reason }}</div>{% endif %}
 <div class="grid2 wide-left">
 <section class="card">
-  <form method="post" action="{{ '/workstations/' ~ ws.id if ws.id else '/workstations/new' }}" class="form">
+  {% if form_error %}<div class="flash error" role="alert">{{ form_error }}</div>{% endif %}
+  <form method="post" action="{{ '/workstations/' ~ ws.id if ws.id else '/workstations/new' }}" class="form"
+        {% if dupcheck %}data-dupcheck="/workstations/check-duplicates"{% endif %}>
     <input type="hidden" name="csrf" value="{{ csrf }}">
     <fieldset {{ 'disabled' if not can_edit }}>
     {% if can_edit %}<p class="muted small"><span class="reqmark">*</span> Required</p>{% endif %}
     <div class="row2">
-      <label><span class="req">Hostname</span> <input name="hostname" value="{{ ws.hostname or '' }}" class="mono" placeholder="GSH#########" required></label>
-      <label><span class="req">Tag Number</span> <input name="tag_number" value="{{ ws.tag_number or '' }}" class="mono" required></label>
+      <label><span class="req">Hostname</span> <input name="hostname" value="{{ ws.hostname or '' }}" class="mono" placeholder="GSH#########" required autocomplete="off"></label>
+      <label><span class="req">Tag Number</span> <input name="tag_number" value="{{ ws.tag_number or '' }}" class="mono" required autocomplete="off"></label>
     </div>
+    {% if dupcheck %}<div id="dupcheck" class="dupcheck hidden" aria-live="polite"></div>{% endif %}
     <div class="row2">
       <label><span class="req">Ownership</span> <select name="ownership" required><option value="">— Select —</option>
           {% for o in ['Individual','Shared'] %}<option {{ 'selected' if ws.ownership == o }}>{{ o }}</option>{% endfor %}</select></label>
@@ -60,8 +64,15 @@
         <input name="ticket_number" value="{{ ws.ticket_number or '' }}" class="mono" placeholder="https://… or ticket #">
         {% if ws.ticket_number %}<small>{{ ws.ticket_number | ticket }}</small>{% endif %}</label>
       {% if not ws.id %}<label>Replaces hostname <small class="muted">(optional — retires the old active record)</small>
-        <input name="replaces_hostname" class="mono" placeholder="GSH#########"></label>{% endif %}
+        <input name="replaces_hostname" value="{{ replaces or '' }}" class="mono" placeholder="GSH#########" autocomplete="off">
+        <small id="replacesnote" class="replacesnote" aria-live="polite"></small></label>{% endif %}
     </div>
+    {% if not ws.id %}
+    <label class="checkline confirmreplace {{ '' if replaces else 'hidden' }}" id="confirmreplace">
+      <input type="checkbox" name="confirm_replace" value="1" {{ 'required' if replaces }}>
+      <span>I confirm this workstation replaces <b class="mono" id="confirmhost">{{ replaces or '' }}</b>. Its active record will be marked Retired when I save.</span>
+    </label>
+    {% endif %}
     <label>Notes <small class="muted">(optional)</small> <textarea name="notes" rows="3">{{ ws.notes or '' }}</textarea></label>
     {% if can_edit %}<button class="btn">{{ 'Save changes' if ws.id else 'Add workstation' }}</button>{% endif %}
     </fieldset>
@@ -109,7 +120,6 @@
     </form>
     {% endif %}
   </section>
-
   <section class="card">
     {% if ws.status == 'Active' %}
     <h2>Retire / dispose</h2>
@@ -128,7 +138,6 @@
     {% endif %}
   </section>
   {% endif %}
-
   {% if related %}
   <section class="card">
     <h2>Same hostname or tag</h2>
@@ -137,7 +146,6 @@
         <td>{{ r.owner or '' }}</td><td>{{ r.created_date or '' }}</td><td class="mono">{{ r.ticket_number | ticket }}</td><td>{{ r.status }}</td></tr>{% endfor %}</tbody></table>
   </section>
   {% endif %}
-
   {% if flag_history %}
   <section class="card">
     <h2>Past flags</h2>
@@ -151,7 +159,6 @@
     </ul>
   </section>
   {% endif %}
-
   <section class="card">
     <h2>Change history</h2>
     <ul class="feed">
@@ -160,6 +167,7 @@
         {% if h.action == 'flag_set' %}<span class="flagmark">⚑</span> flagged{% if h.details_obj and h.details_obj.category %} as <b>{{ h.details_obj.category }}</b>{% endif %}
         {% elif h.action == 'flag_updated' %}<span class="flagmark">⚑</span> updated flag
         {% elif h.action == 'flag_cleared' %}cleared flag
+        {% elif h.action == 'saved_with_duplicates' %}saved despite duplicate warning
         {% else %}{{ h.action }}{% endif %}
         {% if h.ip %}<span class="muted small">from {{ h.ip }}</span>{% endif %}
         {% if h.action == 'update' and h.details_obj %}
@@ -167,6 +175,9 @@
             {% if f == 'ticket_number' %}<s>{{ (ch[0] | ticket) or '∅' }}</s> → {{ (ch[1] | ticket) or '∅' }}
             {% else %}<s>{{ ch[0] or '∅' }}</s> → {{ ch[1] or '∅' }}{% endif %}</li>{% endfor %}</ul>
         {% elif h.action == 'create' and h.details_obj and h.details_obj.ticket_number %}<div>Ticket: {{ h.details_obj.ticket_number | ticket }}</div>
+        {% elif h.action == 'saved_with_duplicates' and h.details_obj %}
+          <ul class="diff">{% for m in h.details_obj.matches %}<li>{{ 'Same hostname and tag' if m.match == 'both' else ('Same hostname' if m.match == 'hostname' else 'Duplicated tag') }}:
+            <a href="/workstations/{{ m.id }}">{{ m.hostname or '—' }}</a> · tag {{ m.tag_number or '—' }}</li>{% endfor %}</ul>
         {% elif h.action == 'flag_set' and h.details_obj %}<div class="muted">{{ h.details_obj.reason }}</div>
         {% elif h.action == 'flag_cleared' and h.details_obj %}<div class="muted">{{ h.details_obj.resolution }}</div>
         {% elif h.action == 'flag_updated' and h.details_obj %}
